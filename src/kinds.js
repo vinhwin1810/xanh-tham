@@ -1,5 +1,5 @@
-// Danh mục san hô: số biến thể, vân bề mặt, bảng màu [gốc, ngọn] (sRGB). Dùng chung cho lúc rải (tools/scatter.mjs) và lúc vẽ.
-// det: [nụ san hô, vân não, lỗ xốp, sọc] ; amp: độ sâu vân (m) ; k: cỡ vân
+// The coral catalogue: number of variants, surface pattern, colour table [base, tip] (sRGB). Shared by placement (tools/scatter.mjs) and drawing.
+// det: [polyps, brain grooves, pores, stripes] ; amp: depth of the pattern (m) ; k: size of the pattern
 export const KINDS = {
   staghorn: { n: 3, det: [1, 0, 0, 0], amp: 0.004, k: 5, pal: [['#d19a58', '#ffedc8'], ['#e0a888', '#fff2e6'], ['#eb9440', '#ffdfa8'], ['#c2bc4a', '#fdf9b8']] },
   table: { n: 2, det: [1, 0, 0, 0], amp: 0.004, k: 5, pal: [['#b07a3e', '#f8dcab'], ['#c4847a', '#ffd6cc'], ['#8f9a48', '#eaf0ac'], ['#c08a3a', '#ffe7a8']] },
@@ -19,7 +19,7 @@ export const KINDS = {
   star: { dark: 1, n: 2, det: [0.8, 0, 0, 0], amp: 0.003, k: 7, pal: [['#e0521c', '#ffa050'], ['#2a5ad0', '#70a8ff'], ['#c8323c', '#ff8a78'], ['#d89a20', '#ffe080']] },
   urchin: { dark: 1, n: 1, det: [0, 0, 0, 0], amp: 0, k: 1, pal: [['#1a1424', '#4a3868'], ['#2a1620', '#7a3850'], ['#1a1424', '#4a3868'], ['#141a28', '#3a5070']] },
   grass: { dark: 1, n: 2, det: [0, 0, 0, 0], amp: 0, k: 1, pal: [['#3a7a2e', '#a4d84e'], ['#2e7a4e', '#86e08a'], ['#5a8a2a', '#d0e060'], ['#3a7a2e', '#a4d84e']] },
-  // đợt hai (reef.bin nhớ thứ tự, nên loài mới luôn viết nối vào cuối)
+  // second batch (reef.bin remembers the order, so new species always go at the end)
   cabbage: { nr: 1.25, n: 2, det: [0.6, 0, 0, 0.6], amp: 0.004, k: 3.5, pal: [['#b3a234', '#f6f08c'], ['#c48a34', '#ffe6a0'], ['#8ea048', '#e4f4a4'], ['#c4705a', '#ffd2b4']] },
   pillar: { n: 2, det: [1, 0, 0, 0], amp: 0.004, k: 5, pal: [['#b09a62', '#f8eec6'], ['#93a676', '#e6f4cc'], ['#b8863e', '#ffe2a0'], ['#8a98bc', '#e4ecfc']] },
   gorgon: { n: 2, det: [0.8, 0, 0, 0], amp: 0.003, k: 6, pal: [['#b89a58', '#faecb0'], ['#8a5aaa', '#e2bef4'], ['#c0749c', '#fad0e8'], ['#b8482e', '#ffb494']] },
@@ -30,5 +30,5 @@ export const KINDS = {
   sargas: { dark: 1, n: 2, det: [0, 0, 0, 0], amp: 0, k: 1, pal: [['#86701e', '#e6c850'], ['#74782a', '#d6ce5c'], ['#8a5024', '#dca458'], ['#8a8a2c', '#ece678']] },
 };
 export const NAMES = Object.keys(KINDS);
-// màu phát sáng ở đáy tối: pal 4..7
+// glow colours in the dark deep: pal 4..7
 export const GLOW = [['#0a3a48', '#20f0e0'], ['#241050', '#8a5cff'], ['#3a0a40', '#ff5ad0'], ['#06304a', '#3aa8ff']];

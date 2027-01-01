@@ -1,8 +1,8 @@
-"""Đàn cá rạn cho Xanh Thẳm -> tho/models/fish.glb (mỗi loài: <ten>_lod0, <ten>_lod1).
-Cách nặn: viền lưng/bụng + bề ngang là đường cong, da cá trải phẳng thành miền 2D (d, s), hoạ tiết là đa giác trên miền đó,
-chia tam giác có ràng buộc (CDT) nên mép màu luôn nằm đúng trên cạnh lưới, đỉnh ở mép được tách đôi -> màu sắc như cắt.
-Toạ độ khi vẽ: d = khoảng cách từ chóp mũi (0) tới chót đuôi (1), z = 0.5 - d; y lên.
-Chạy: Blender --background --factory-startup --python blender/fish.py -- [ten,ten2] [export] [sheet=file.png]
+"""The reef fish -> raw/models/fish.glb (each species: <name>_lod0, <name>_lod1).
+How they are shaped: the back/belly outline + the width are curves, the skin is unrolled into a 2D domain (d, s), patterns are polygons in that domain,
+and a constrained triangulation (CDT) keeps every colour border exactly on mesh edges, with the vertices on it split in two -> colours as sharp as if cut.
+Coordinates while drawing: d = distance from the tip of the nose (0) to the end of the tail (1), z = 0.5 - d; y up.
+Run: Blender --background --factory-startup --python blender/fish.py -- [name,name2] [export] [sheet=file.png]
 """
 import sys, os; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lib import *
@@ -10,9 +10,9 @@ from mathutils.geometry import delaunay_2d_cdt
 PI2 = np.pi / 2
 G = np.linspace(-PI2, PI2, 61)
 
-# ---------------------------------------------------------------- đường cong
+# ---------------------------------------------------------------- curves
 def nspline(t, P, q):
-    """spline bậc 3 tự nhiên (C2) qua (t, P), tính tại q"""
+    """natural cubic spline (C2) through (t, P), evaluated at q"""
     t = np.asarray(t, float); P = np.asarray(P, float).reshape(len(t), -1); n = len(t); h = np.diff(t); A = np.eye(n); R = np.zeros_like(P)
     for i in range(1, n - 1): A[i, i - 1:i + 2] = h[i - 1], 2 * (h[i - 1] + h[i]), h[i]; R[i] = 6 * ((P[i + 1] - P[i]) / h[i] - (P[i] - P[i - 1]) / h[i - 1])
     M = np.linalg.solve(A, R); q = np.atleast_1d(np.asarray(q, float)); i = np.clip(np.searchsorted(t, q) - 1, 0, n - 2); a = ((t[i + 1] - q) / h[i])[:, None]; b = 1 - a
@@ -20,17 +20,17 @@ def nspline(t, P, q):
 def curve(P, n):
     P = np.asarray(P, float); t = np.r_[0, np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1) ** 0.5)]; return nspline(t, P, np.linspace(0, t[-1], n))
 def fair(P, lam):
-    """làm mượt điểm đo tay (spline làm mượt Reinsch), giữ nguyên hai đầu và dáng chung"""
+    """smooths points measured by hand (a Reinsch smoothing spline), keeping both ends and the overall shape"""
     P = np.asarray(P, float); n = len(P); t = np.r_[0, np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1) ** 0.5)]; h = np.diff(t * (n - 1) / t[-1]); Q = np.zeros((n, n - 2)); S = np.zeros((n - 2, n - 2))
     for j in range(n - 2):
         Q[j:j + 3, j] = 1 / h[j], -1 / h[j] - 1 / h[j + 1], 1 / h[j + 1]; S[j, j] = (h[j] + h[j + 1]) / 3
         if j < n - 3: S[j, j + 1] = S[j + 1, j] = h[j + 1] / 6
     return P - lam * Q @ np.linalg.solve(S + lam * Q.T @ Q, Q.T @ P)
 def R1(K, R):
-    """[(u, px, py), ...] -> [(u, d, y), ...] theo thước R"""
+    """[(u, px, py), ...] -> [(u, d, y), ...] with the ruler R"""
     return [(k[0], *R(k[1:])[0]) for k in K]
 def ucurve(K):
-    """[(u, a, b), ...] -> hàm u -> (a, b)"""
+    """[(u, a, b), ...] -> a function u -> (a, b)"""
     K = np.asarray(K, float); return lambda u: nspline(K[:, 0], K[:, 1:], u)
 def resample(P, step, closed=False):
     P = np.asarray(P, float); L = np.r_[0, np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))]; n = max(2 if not closed else 5, int(round(L[-1] / step)) + 1); q = np.linspace(0, L[-1], n)
@@ -40,23 +40,23 @@ def inpoly(P, poly):
     with np.errstate(divide='ignore', invalid='ignore'): xi = (b[:, 0] - a[:, 0]) * (y - a[:, 1]) / (b[:, 1] - a[:, 1]) + a[:, 0]
     return ((c & (x < xi)).sum(1) % 2) == 1
 def segdist(P, A, B):
-    """khoảng cách nhỏ nhất từ P tới các đoạn AB, kèm chỉ số đoạn, tham số và dấu (bên trái đoạn = dương)"""
+    """smallest distance from P to the segments AB, with the segment index, the parameter and the sign (left of the segment = positive)"""
     P = np.asarray(P, float); u = B - A; w = P[:, None] - A[None]; L = (u ** 2).sum(-1) + 1e-18; t = np.clip((w * u).sum(-1) / L, 0, 1); q = w - t[..., None] * u; D = np.sqrt((q ** 2).sum(-1)); i = D.argmin(1); r = np.arange(len(P))
     return D[r, i], i, t[r, i], np.sign(u[i, 0] * w[r, i, 1] - u[i, 1] * w[r, i, 0])
 
-# ---------------------------------------------------------------- hoạ tiết (đa giác trong hệ (d, y))
+# ---------------------------------------------------------------- patterns (polygons in (d, y))
 class Pat:
-    def __init__(s, name, poly, lines, on='all', feat=False, raw=False): s.name, s.poly, s.lines, s.on, s.feat, s.raw = name, np.asarray(poly, float), [np.asarray(l, float) for l in lines], on, feat, raw  # raw: đã ở miền da phẳng (d, s)
+    def __init__(s, name, poly, lines, on='all', feat=False, raw=False): s.name, s.poly, s.lines, s.on, s.feat, s.raw = name, np.asarray(poly, float), [np.asarray(l, float) for l in lines], on, feat, raw  # raw: already in the flat skin domain (d, s)
 def dy(K):
-    """[(y, d), ...] từ dưới lên -> hàm d(y)"""
+    """[(y, d), ...] from the bottom up -> a function d(y)"""
     K = np.asarray(K, float); K = K[K[:, 0].argsort()]; return lambda y: nspline(K[:, 0], K[:, 1], y)[:, 0]
 def band(name, front, back, step, e=0.0, on='all'):
-    """dải đứng giữa hai mép; e: nới rộng mỗi bên (viền đen)"""
+    """an upright band between two edges; e: widened on each side (black border)"""
     a, b = [np.asarray(sorted(k), float) for k in (front, back)]; L = []
     for K, sg in ((a, -1), (b, 1)): y = np.linspace(K[0, 0], K[-1, 0], max(3, int(round((K[-1, 0] - K[0, 0]) / step)) + 1)); L.append(np.stack([dy(K)(y) + sg * e, y], -1))
     return Pat(name, np.concatenate([L[0], L[1][::-1]]), L, on)
 def zone(name, A, B, step, e=0.0, on='all'):
-    """vùng giữa hai đường cong A (phía mũi) và B (phía đuôi), cùng đi từ trên xuống; e: nới viền"""
+    """the area between two curves A (nose side) and B (tail side), both running from top to bottom; e: widens the border"""
     L = []
     for K, sg in ((A, 1), (B, -1)):
         C = resample(curve(K, 200), step); T = np.gradient(C, axis=0); T /= np.linalg.norm(T, axis=1, keepdims=True); N = np.stack([T[:, 1], -T[:, 0]], -1); L.append(C + N * e * sg)
@@ -68,7 +68,7 @@ def blob(name, P, step, on='all', smooth_=True):
         i = ((C - P[0]) ** 2).sum(1)[:len(C) // 2].argmin(); j = len(C) // 2 + ((C - P[0]) ** 2).sum(1)[len(C) // 2:].argmin(); C = C[i:j + 1]
     R = resample(C, step, True); return Pat(name, R, [np.concatenate([R, R[:1]])], on)
 def stripe(name, P, w, step, on='all', feat=False, taper=(1, 1), smooth_=True):
-    """nét mảnh dọc đường P, nửa bề rộng w; taper: độ nhọn hai đầu"""
+    """a thin line along P, half width w; taper: how pointed both ends are"""
     C = resample(curve(P, 300) if smooth_ and len(P) > 2 else np.asarray(P, float), step); n = len(C); T = np.gradient(C, axis=0); T /= np.linalg.norm(T, axis=1, keepdims=True); N = np.stack([-T[:, 1], T[:, 0]], -1); t = np.linspace(0, 1, n)
     k = np.ones(n) * w; k *= np.where(t < 0.5, 1 - taper[0] * (1 - np.clip(t / 0.3, 0, 1)) ** 1.5, 1 - taper[1] * (1 - np.clip((1 - t) / 0.3, 0, 1)) ** 1.5)
     a, b = C + N * k[:, None], C - N * k[:, None]
@@ -77,14 +77,14 @@ def stripe(name, P, w, step, on='all', feat=False, taper=(1, 1), smooth_=True):
     R = np.concatenate([a, b[::-1]]); return Pat(name, R, [np.concatenate([R, R[:1]])], on, feat)
 
 def dot(name, c, r, n=8, on='body', rot=0.0):
-    """chấm n cạnh; r là một số hoặc (rx, ry)"""
+    """a spot with n sides; r is one number or (rx, ry)"""
     rx, ry = r if np.ndim(r) else (r, r); a = (np.arange(n) + rot) / n * 2 * np.pi; return poly(name, np.stack([c[0] + rx * np.cos(a), c[1] + ry * np.sin(a)], -1), on)
 def rawdot(name, b, d, ang, r, n=7, rot=0.0):
-    """chấm nằm trên mặt nóc/đáy: tâm cho bằng góc quanh thân (độ), 90 = sống lưng"""
+    """a spot on the top/bottom face: its centre is given as an angle around the body (degrees), 90 = spine"""
     s0 = b.to_s(np.array([d]), np.array([np.radians(ang)]))[0]; rx, ry = r if np.ndim(r) else (r, r); a = (np.arange(n) + rot) / n * 2 * np.pi; P = np.stack([d + rx * np.cos(a), s0 + ry * np.sin(a)], -1); return Pat(name, P, [np.concatenate([P, P[:1]])], 'body', raw=True)
 def stripe2(name, P, w, e, step, on='body', taper=(1, 1)): return [stripe(name + 'k', P, w + e, step, on, taper=taper), stripe(name, P, w, step, on, taper=taper)]
 
-# ---------------------------------------------------------------- thân
+# ---------------------------------------------------------------- body
 class Body:
     def __init__(s, nose, top, bot, wid, mid=0.5, kt=1.1, kb=1.1, lam=0.0):
         o = list(top)[::-1] + [(0, nose)] + list(bot); o = curve(fair(o, lam) if lam else o, 4000); i = o[:, 0].argmin(); d0 = o[i, 0]; t, b = o[:i + 1][::-1], o[i:]
@@ -108,7 +108,7 @@ class Body:
     def at(s, d, y): d = np.atleast_1d(np.asarray(d, float)); ph, _ = s.y2ph(d, np.atleast_1d(np.asarray(y, float))); return s.surf(d, ph), s.nrm(d, ph)
 
 class Box(Body):
-    """thân hộp (cá nóc hòm): tiết diện siêu elip theo toạ độ cực, nk = (các d, số mũ), nóc hẹp hơn đáy tp, gờ nổi ở cạnh hộp rg"""
+    """a box-shaped body (boxfish): a superellipse section in polar coordinates, nk = (the d values, exponents), the top narrower than the bottom by tp, raised ridges on the box edges by rg"""
     def __init__(s, *a, nk=((0, 1), (5, 5)), tp=((0, 1), (.15, .15)), rg=0.05, **k): super().__init__(*a, **k); s.nk, s.tp, s.rg = nk, tp, rg
     def base(s, d, ph):
         T, B, W = s.prof(d); c = B + (T - B) * s.mid; n = np.interp(d, *s.nk); sn, cs = np.sin(ph), np.cos(ph); q = (np.abs(cs) ** n + np.abs(sn) ** n) ** (-1 / n); q = q * (1 + s.rg * np.clip((n - 2) / 3, 0, 1) * np.exp(-((np.abs(ph) - np.pi / 4) / 0.16) ** 2)); y = c + np.where(sn > 0, T - c, c - B) * sn * q
@@ -117,18 +117,18 @@ class Box(Body):
         T, B, _ = s.prof(d); c = B + (T - B) * s.mid; n = np.interp(d, *s.nk); t = np.clip(np.where(y > c, (y - c) / np.maximum(T - c, 1e-6), (y - c) / np.maximum(c - B, 1e-6)), -1, 1); return np.arctan2(t, (1 - np.abs(t) ** n) ** (1 / n)), y - np.clip(y, B, T)
 
 def chain(b, n, bend=0.055):
-    """n vị trí d dùng chung cho viền lưng và viền bụng, dày ở chỗ cong gắt (mũi, trán, cuống đuôi)"""
+    """n positions d shared by the back and belly outlines, closer together where it bends sharply (nose, forehead, tail stalk)"""
     q = np.concatenate([[0], np.geomspace(2e-4, 0.02, 60), np.linspace(0.02, b.D, 900)[1:]]); c = np.zeros(len(q))
     for y in b.prof(q)[:2]: s = np.hypot(np.diff(q), np.diff(y)); a = np.unwrap(np.arctan2(np.diff(y), np.diff(q))); c += np.r_[0, np.cumsum(s + bend * np.abs(np.r_[0, np.diff(a)]))]
     r = np.interp(np.linspace(0, c[-1], n), c, q); r[0], r[-1] = 0, b.D; return r
 
 def ruler(nose, tail, ky=1.0, y0=0.0, kx=1.0):
-    """thước đo trên ảnh thật: chóp mũi + giữa hai chót đuôi (điểm ảnh) -> hàm đổi điểm ảnh sang (d, y)"""
+    """a ruler on a real photograph: tip of the nose + midpoint between the two tail tips (pixels) -> a function from pixels to (d, y)"""
     n = np.array(nose, float); a = np.array(tail, float) - n; L = np.linalg.norm(a); a /= L; up = np.array([a[1], -a[0]]); up = up if up[1] < 0 else -up
     return lambda *P: [(float((np.array(p) - n) @ a / L * kx), float((np.array(p) - n) @ up / L * ky + y0)) for p in P]
 
 def tri2d(bound, fills, frad, lines, hole=None):
-    """chia tam giác có ràng buộc. Trả về đỉnh 2D và mặt."""
+    """constrained triangulation. Returns 2D vertices and faces."""
     P, E = [], []
     def add(L, close):
         o = len(P); P.extend(L.tolist()); n = len(L); E.extend([(o + i, o + i + 1) for i in range(n - 1)] + ([(o + n - 1, o)] if close else []))
@@ -145,14 +145,14 @@ def tri2d(bound, fills, frad, lines, hole=None):
     return V, F[k]
 
 def split(F, key, base=1000):
-    """tách đỉnh theo vùng: mỗi (đỉnh, vùng) một bản. Trả về (chỉ số đỉnh gốc, vùng, mặt mới)"""
+    """splits vertices by area: one copy for each (vertex, area). Returns (index of the original vertex, area, new faces)"""
     K = F * base + key[:, None]; u, inv = np.unique(K, return_inverse=True); return u // base, u % base, inv.reshape(F.shape)
 def vnormals(V, F): n = np.zeros_like(V); g = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]]); [np.add.at(n, F[:, k], g) for k in range(3)]; return n / (np.linalg.norm(n, axis=1, keepdims=True) + 1e-12)
 
 class Acc:
     def __init__(s): s.V, s.N, s.C, s.M, s.F, s.n, s.cnt = [], [], [], [], [], 0, {}
     def add(s, V, N, C, M, F, tag=''):
-        assert np.isfinite(V).all() and np.isfinite(N).all(), ('đỉnh hoặc pháp tuyến hỏng', tag)
+        assert np.isfinite(V).all() and np.isfinite(N).all(), ('bad vertices or normals', tag)
         F = np.array(F); g = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]]); k = np.linalg.norm(g, axis=1) > 1e-10; F, g = F[k], g[k]; fl = (g * N[F].sum(1)).sum(1) < 0; F[fl] = F[fl][:, ::-1]
         n = len(V); s.V.append(V); s.N.append(N); s.C.append(np.broadcast_to(C, (n, 3))); s.M.append(np.broadcast_to(M, (n, 4))); s.F.append(F + s.n); s.n += n; s.cnt[tag] = s.cnt.get(tag, 0) + len(F)
     def both(s, V, N, C, M, F, tag=''):
@@ -161,20 +161,20 @@ class Acc:
         V, N, C, M, F = [np.concatenate(a) for a in (s.V, s.N, s.C, s.M, s.F)]; used = np.unique(F); mp = -np.ones(len(V), int); mp[used] = np.arange(len(used)); V, N, C, M, F = V[used], N[used], C[used], M[used], mp[F]
         ob = mesh_obj(name, V, F, np.clip(C, 0, 1), M); assert len(ob.data.polygons) == len(F), (name, len(ob.data.polygons), len(F)); ob.data.normals_split_custom_set_from_vertices([tuple(q) for q in to_b(N)]); return ob
 
-# ---------------------------------------------------------------- màu
+# ---------------------------------------------------------------- colours
 def H(h): return srgb(h) if isinstance(h, str) else np.asarray(h, float)
 def grad(x, stops):
     x = np.asarray(x, float); X = [a for a, _ in stops]; Cc = np.array([H(c) for _, c in stops]); return np.stack([np.interp(x, X, Cc[:, k]) for k in range(3)], -1)
 def put(c, m, h, k=1.0): m = np.asarray(m, float) * k; c[:] = c * (1 - m[:, None]) + H(h) * m[:, None]; return c
 def hash1(a, b): return np.modf(np.abs(np.sin(np.round(a, 4) * 127.1 + np.round(b, 4) * 311.7) * 43758.5453))[0]
 
-# ---------------------------------------------------------------- dựng thân + mắt
+# ---------------------------------------------------------------- building the body + eyes
 def build_body(acc, sp, lod):
     b = sp['body']; q = sp.get('mesh', {}); nb, step, mmax = q.get(lod, (26, 0.040, 6) if lod == 0 else (9, 0.2, 2))
     dt = db = chain(b, nb); nt = 3 if lod == 0 else 0
     top = np.stack([dt, b.to_s(dt, np.full(nb, PI2))], -1); bot = np.stack([db, b.to_s(db, np.full(nb, -PI2))], -1); pt = np.linspace(PI2, -PI2, nt + 2)[1:-1]; end = np.stack([np.full(nt, b.D), b.to_s(np.full(nt, b.D), pt)], -1) if nt else np.zeros((0, 2))
     bound = np.concatenate([top, end, bot[1:][::-1]])
-    # chi tiết đầu: miệng, nắp mang -> rãnh thật + nét sẫm
+    # details of the head: mouth, gill cover -> real grooves + dark lines
     st = 0.03 if lod == 0 else 0.1; gill = np.asarray(sp['gill'], float); mouth = np.asarray(sp['mouth'], float); er = sp['eye'][2]; ed, ey = sp['eye'][:2]
     gc = curve(gill, 60); mc = curve(mouth, 40) if len(mouth) > 2 else resample(mouth, 0.004); gh, mh = sp.get('gillh', 0.0032), sp.get('mouthh', 0.0045)
     if lod == 0:
@@ -187,12 +187,12 @@ def build_body(acc, sp, lod):
         b.disp = disp
     pats = [p for p in sp['pats'](lod) if p.on in ('all', 'body')]
     if lod == 0: pats += [stripe('gill', gc[3:-3] + np.array([0.0035, 0]), sp.get('gillw', 0.0028), 0.03, feat=True, smooth_=False), stripe('mouth', np.concatenate([[mouth[0] + (-0.012, 0)], mc]), sp.get('mouthw', 0.0026), 0.014, feat=True, taper=(0, 1), smooth_=False)]
-    # lỗ mắt
+    # eye hole
     hole = None; P0, n0 = b.at(ed, ey); P0, n0 = P0[0], n0[0]; ax = n0 * 0.55 + np.array([1, 0.06, 0.12]) * 0.45; ax /= np.linalg.norm(ax); bv = np.array([0, 1, 0.0]) - ax * ax[1]; bv /= np.linalg.norm(bv); av = np.cross(bv, ax)
     if lod == 0:
         ne = sp.get('neye', 12); th = (np.arange(ne) + 0.5) / ne * 2 * np.pi; ring = P0 + er * (np.cos(th)[:, None] * av + np.sin(th)[:, None] * bv); hy = np.stack([0.5 - ring[:, 2], ring[:, 1]], -1); hole = b.flat(hy)
     lines = [L if p.raw else b.flat(L) for p in pats for L in p.lines]; polys = [p.poly if p.raw else b.flat(p.poly) for p in pats]
-    # điểm lấp: các hàng chạy dọc thân ở góc cố định nên đường ranh sáng tối thẳng, không răng cưa
+    # filler points: rows run along the body at fixed angles so that the border between light and dark is straight, not jagged
     fl, fr = [], []
     for i, d in enumerate(dt[1:-1]):
         t = b.table([d])[0]; Lt = t[-1] - t[0]
@@ -210,8 +210,8 @@ def build_body(acc, sp, lod):
     iv, key, F2 = split(F, kr * 3 + kf); W = V[iv]; ph = b.to_ph(W[:, 0], W[:, 1]); on_t, on_b = segdist(W, top[:-1], top[1:])[0] < 2e-5, segdist(W, bot[:-1], bot[1:])[0] < 2e-5; ph = np.where(on_t, PI2, np.where(on_b, -PI2, ph)); d = np.clip(W[:, 0], 0, b.D)
     pos, nr_ = b.surf(d, ph), b.nrm(d, ph); pos[on_t | on_b, 0] = 0; nr_[on_t | on_b, 0] = sp.get('keel', 0.18) + 0.25 * lod; nr_ /= np.linalg.norm(nr_, axis=1, keepdims=True); y = b.base(d, ph)[:, 1]; R = np.array(names)[key // 3]; Ft = np.array(feats)[key % 3]
     col = np.array(sp['paint'](d, y, np.sin(ph), R)); k = 1 + sp.get('grain', 0.05) * (hash1(d, y) * 2 - 1); col = col * k[:, None]; col[Ft == 'gill'] *= sp.get('gilld', 0.58); col[Ft == 'mouth'] = col[Ft == 'mouth'] * 0.10 + 0.002
-    sil = sp.get('silver', 0.25); sil = sil(d, y, np.sin(ph), R) if callable(sil) else np.full(len(d), sil); mat = np.stack([np.full(len(d), sp.get('rough', 0.3)), 0 * d, 0 * d, np.where(Ft == 'mouth', 0, sil)], -1); acc.both(pos, nr_, col, mat, F2, 'thân')
-    # mắt
+    sil = sp.get('silver', 0.25); sil = sil(d, y, np.sin(ph), R) if callable(sil) else np.full(len(d), sil); mat = np.stack([np.full(len(d), sp.get('rough', 0.3)), 0 * d, 0 * d, np.where(Ft == 'mouth', 0, sil)], -1); acc.both(pos, nr_, col, mat, F2, 'body')
+    # eye
     I = sp['iris']; mt = np.array([0.05, 0, 0, 0])
     if lod == 0:
         rh = b.surf(hy[:, 0], b.y2ph(hy[:, 0], hy[:, 1])[0]); nh = b.nrm(hy[:, 0], b.y2ph(hy[:, 0], hy[:, 1])[0]); C0 = rh.mean(0) + ax * er * sp.get('lift', 0.10); rad = np.cos(th)[:, None] * av + np.sin(th)[:, None] * bv
@@ -220,14 +220,14 @@ def build_body(acc, sp, lod):
         pr = sp.get('pupil', 0.55); lid = sp['paint'](hy[:, 0], hy[:, 1], np.zeros(ne), np.array(['base'] * ne)) if I.get('lid') is None else np.broadcast_to(H(I['lid']), (ne, 3)); RG = [(rh, nh, lid * I.get('lidk', 0.82))] + [rg(0.88, I['rim']), rg(0.88, I['out']), rg((0.88 + pr) / 2, I.get('mid', I['out'])), rg(pr, I['in']), rg(pr, (0.004, 0.004, 0.006))]
         V = np.concatenate([r[0] for r in RG] + [(C0 + ax * er * sp.get('dome', 0.34))[None]]); N = np.concatenate([r[1] / np.linalg.norm(r[1], axis=1, keepdims=True) for r in RG] + [ax[None]]); C = np.concatenate([r[2] for r in RG] + [np.array([[0.004, 0.004, 0.006]])]); F = []
         for a, c in ((0, 1), (2, 3), (3, 4)): F += [(a * ne + i, a * ne + (i + 1) % ne, c * ne + (i + 1) % ne) for i in range(ne)] + [(a * ne + i, c * ne + (i + 1) % ne, c * ne + i) for i in range(ne)]
-        F += [(5 * ne + i, 5 * ne + (i + 1) % ne, 6 * ne) for i in range(ne)]; M = np.tile(mt, (len(V), 1)); M[:ne, 0] = 0.3; acc.both(V, N, C, M, F, 'mắt')
+        F += [(5 * ne + i, 5 * ne + (i + 1) % ne, 6 * ne) for i in range(ne)]; M = np.tile(mt, (len(V), 1)); M[:ne, 0] = 0.3; acc.both(V, N, C, M, F, 'eye')
     else:
-        r = er * 0.95; V = P0 + ax * 0.004 + np.array([av * r, bv * r, -av * r, -bv * r]); acc.both(V, np.tile(ax, (4, 1)), H(I.get('far', '#0a0a0c')), mt, [(0, 1, 2), (0, 2, 3)], 'mắt')
+        r = er * 0.95; V = P0 + ax * 0.004 + np.array([av * r, bv * r, -av * r, -bv * r]); acc.both(V, np.tile(ax, (4, 1)), H(I.get('far', '#0a0a0c')), mt, [(0, 1, 2), (0, 2, 3)], 'eye')
 
-# ---------------------------------------------------------------- vây
+# ---------------------------------------------------------------- fins
 def build_fin(acc, sp, f, lod):
-    """root: ('top'|'bot', d đầu, d cuối, lún) hoặc [(u, a, b)..]; tip: [(u, a, b)..] tuyệt đối, hoặc rel: [(u, lùi, cao)..] so với chân vây.
-    cells: các cột trong một tia, cột đầu là tia vây (sẫm, đục), phần còn lại là màng (sáng, trong)."""
+    """root: ('top'|'bot', start d, end d, sink) or [(u, a, b)..]; tip: [(u, a, b)..] absolute, or rel: [(u, back, height)..] from the base of the fin.
+    cells: columns within one ray, the first being the ray itself (dark, opaque), the rest the membrane (light, clear)."""
     b = sp['body']; n = f['n'] if lod == 0 else f.get('n1', 3); cl = f.get('cells', (0, .32)); us = np.r_[(np.arange(n)[:, None] + np.array(cl)[None]).ravel() / n, 1] if lod == 0 else np.asarray(f.get('u1', np.linspace(0, 1, n + 1)), float)
     mg = f.get('margin') if lod == 0 else f.get('margin1'); ct = list(f.get('cuts', ())) if lod == 0 else list(f.get('cuts1', ())); rows = list(f.get('rows', (0, 0.5, 1))) if lod == 0 else list(f.get('rows1', (0, 1))); rows = sorted(set(rows + ([mg] if mg else []) + ct))
     root = f['root']
@@ -260,8 +260,8 @@ def build_fin(acc, sp, f, lod):
     col = np.array(f['paint'](u, r, ray, P[:, 0], P[:, 1], R, mk)); dk = f.get('dark', 0.74)
     if lod == 0: col = col * np.where(ray, dk, 1.06)[:, None]; T = np.clip(np.where(ray, T - 0.18, T), 0.05, 0.95)
     mat = np.stack([np.full(len(u), 0.5), np.where((mk != 0) & (col.max(1) < 0.05), T * 0.6, T), 0 * u, 0 * u], -1); tag = f['name']
-    # pháp tuyến: tia vây gồ lên, màng lõm xuống
-    e = 0.004; X = pt(np.clip(u + e, 0, 1), r) - pt(np.clip(u - e, 0, 1), r); X /= np.linalg.norm(X, axis=1, keepdims=True) + 1e-9; w = cl[1] if len(cl) > 1 else 1.0; q = fc(u); tl = np.where(ray, np.where(q > 0.95, 0, q) / w * 2 - 1, -0.55 * ((np.where(q < w - 0.02, 1, q) - w) / (1 - w) * 2 - 1)) * f.get('cor', 0.27) * np.clip(r * 6, 0, 1) * (lod == 0) if len(cl) > 1 else np.zeros(len(u))  # một cột mỗi tia thì không có màng để gợn
+    # normals: rays bulge out, the membrane sinks in
+    e = 0.004; X = pt(np.clip(u + e, 0, 1), r) - pt(np.clip(u - e, 0, 1), r); X /= np.linalg.norm(X, axis=1, keepdims=True) + 1e-9; w = cl[1] if len(cl) > 1 else 1.0; q = fc(u); tl = np.where(ray, np.where(q > 0.95, 0, q) / w * 2 - 1, -0.55 * ((np.where(q < w - 0.02, 1, q) - w) / (1 - w) * 2 - 1)) * f.get('cor', 0.27) * np.clip(r * 6, 0, 1) * (lod == 0) if len(cl) > 1 else np.zeros(len(u))  # with one column per ray there is no membrane to ripple
     if 'frame' not in f:
         V = np.stack([wv, P[:, 1], 0.5 - P[:, 0]], -1); N = vn_by_pos(V, F); N *= np.sign(N[:, :1] + 1e-9); o = np.stack([th, 0 * th, 0 * th], -1); Q = np.stack([0 * tl, X[:, 1] * tl, -X[:, 0] * tl], -1)
         for sg in (1, -1): M_ = N * np.array([sg, 1, 1]) if sg > 0 else N * np.array([-1, 1, 1]); M_ = M_ * np.array([1, sg, sg]) + Q; acc.add(V + o * sg, M_ / np.linalg.norm(M_, axis=1, keepdims=True), col, mat, F, tag)
@@ -275,8 +275,8 @@ def build_fin(acc, sp, f, lod):
 def vn_by_pos(V, F):
     k, inv = np.unique(np.round(V, 6), axis=0, return_inverse=True); inv = inv.ravel(); return vnormals(k, inv[F] if True else F)[inv]
 
-def ribbon(acc, P, w, col, lod, tag='dải', th=0.35):
-    """sợi dài (tua lưng): ống dẹt bốn cạnh dọc đường P trong mặt phẳng (d, y)"""
+def ribbon(acc, P, w, col, lod, tag='ribbon', th=0.35):
+    """a long thread (dorsal streamer): a flat four-sided tube along P in the plane (d, y)"""
     n = 14 if lod == 0 else 3; C = curve(P, 200); C = resample(C, 1e-9 + np.linalg.norm(np.diff(C, axis=0), axis=1).sum() / n); n = len(C); t = np.linspace(0, 1, n); T = np.gradient(C, axis=0); T /= np.linalg.norm(T, axis=1, keepdims=True); Np = np.stack([-T[:, 1], T[:, 0]], -1); W = np.array([w(x) for x in t]); V, N = [], []
     if lod:
         for sx in (1, -1): V.append(np.concatenate([np.stack([np.full(n, sx * 3e-4), C[:, 1] + e * Np[:, 1] * W, 0.5 - C[:, 0] - e * Np[:, 0] * W], -1) for e in (1, -1)])); N.append(np.tile([sx * 1.0, 0, 0], (2 * n, 1)))
@@ -290,8 +290,8 @@ def ribbon(acc, P, w, col, lod, tag='dải', th=0.35):
     acc.add(V, N, np.array([H(col)] * len(V)) if not callable(col) else col(np.tile(t, 4)), np.array([0.5, 0.8, 0, 0]), F, tag)
 
 def blade(put_, P, S, wf, wr, th, cols, mask, tag='tua', trans=0.72, prism=True):
-    """tua vây rời: dải dọc các điểm P (m, 3); S = hướng bề rộng; wf / wr = bề rộng về phía trước / sau; mỗi đoạn một màu (mép màu sắc).
-    prism: mép trước có bề dày th (nhìn thẳng mặt vẫn thấy tua). put_ = acc.add hoặc acc.both"""
+    """separate fin rays: a strip along the points P (m, 3); S = direction of its width; wf / wr = width to the front / back; one colour per segment (sharp colour borders).
+    prism: the front edge has a thickness th (the ray shows even face on). put_ = acc.add or acc.both"""
     P = np.asarray(P, float); m = len(P); un = lambda a: a / (np.linalg.norm(a, axis=-1, keepdims=True) + 1e-12); T = un(np.gradient(P, axis=0)); S = np.broadcast_to(np.asarray(S, float), (m, 3)); S = un(S - T * (S * T).sum(1, keepdims=True)); N = np.cross(T, S)
     wf, wr, th, mask = [np.broadcast_to(np.asarray(a, float), (m,)) for a in (wf, wr, th, mask)]; A, B = P - S * wf[:, None], P + S * wr[:, None]
     for i in range(m - 1):
@@ -302,20 +302,20 @@ def blade(put_, P, S, wf, wr, th, cols, mask, tag='tua', trans=0.72, prism=True)
 def build(name, lod):
     sp = SPECIES[name](lod); acc = Acc(); build_body(acc, sp, lod)
     for f in sp['fins']: build_fin(acc, sp, f, lod)
-    z = np.concatenate([v[:, 2] for v in acc.V]); k = 1 / (z.max() - z.min()); o = 0.5 - z.max() * k; acc.V = [v * np.array([1, 1, k]) + np.array([0, 0, o]) for v in acc.V]  # mũi = +0.5, chót đuôi = -0.5 đúng tuyệt đối
+    z = np.concatenate([v[:, 2] for v in acc.V]); k = 1 / (z.max() - z.min()); o = 0.5 - z.max() * k; acc.V = [v * np.array([1, 1, k]) + np.array([0, 0, o]) for v in acc.V]  # nose = +0.5, end of the tail = -0.5 exactly
     if 'extra' in sp: n = len(acc.V); sp['extra'](acc, sp, lod); acc.V[n:] = [v * np.array([1, 1, k]) + np.array([0, 0, o]) for v in acc.V[n:]]
     ob = acc.obj(f'{name}_lod{lod}'); a = bake_ao(ob, 0.2, 36 if lod == 0 else 24); v = np.round(verts(ob), 4); _, inv = np.unique(v, axis=0, return_inverse=True); inv = inv.ravel(); m = np.bincount(inv, a) / np.bincount(inv); c = get_attr(ob, 'Col'); c[:, 3] = np.clip(0.18 + 0.86 * m[inv], 0.35, 1); put_attr(ob, 'Col', c)
-    v = verts(ob); print(f'{name}_lod{lod}: {tris(ob)} tam giác', acc.cnt, 'z %.3f..%.3f' % (v[:, 2].min(), v[:, 2].max()), 'y %.3f..%.3f' % (v[:, 1].min(), v[:, 1].max())); return ob
+    v = verts(ob); print(f'{name}_lod{lod}: {tris(ob)} triangles', acc.cnt, 'z %.3f..%.3f' % (v[:, 2].min(), v[:, 2].max()), 'y %.3f..%.3f' % (v[:, 1].min(), v[:, 1].max())); return ob
 
 SPECIES = {}
 def species(f): SPECIES[f.__name__] = f; return f
 def sym(K): return K + [(1 - u, d, -y) for u, d, y in K[::-1] if u < 0.4999]
 
-# ================================================================ các loài (hình đo từ ảnh thật bằng ruler: toạ độ điểm ảnh)
-C3 = (0, .26, .63)  # tia cứng: tia, màng trước, màng sau (có khía)
+# ================================================================ the species (shapes measured from real photographs with ruler: pixel coordinates)
+C3 = (0, .26, .63)  # spines: ray, membrane before it, membrane after it (notched)
 def lobes(k=.06): return lambda u: k * (2 * u - 1) ** 3
 def fork(tip, half, mid, w=.34, m=0.0, up=1.0):
-    """viền sau đuôi chẻ: tip = d chót thuỳ, half = nửa sải, mid = d đáy chẻ"""
+    """trailing edge of a forked tail: tip = d of the lobe tips, half = half the span, mid = d at the bottom of the fork"""
     q = tip - mid; K = [(0, tip, half), (.09, mid + q * .70, half * .755), (.27, mid + q * .26, half * w), (.5, mid, m), (.73, mid + q * .26, -half * w), (.91, mid + q * .70, -half * .755), (1, tip, -half)]; return [(u, d, y * (up if y > 0 else 1)) for u, d, y in K]
 
 @species
@@ -332,11 +332,11 @@ def anthias(lod):
     def dors(u, r, k, d, y, R, mk): c = fin(u, r, k, d, y, R, mk); return put(c, smooth(.75, 1, r), '#ffe27a', .6)
     def tail(u, r, k, d, y, R, mk): c = grad(r, [(0, '#ffa01e'), (.5, '#ffb62c'), (1, '#ffd850')]); return put(c, smooth(.72, 1, np.abs(2 * u - 1)), '#ff8f3a', .65)
     def pel(u, r, k, d, y, R, mk): c = grad(r, [(0, '#ffa030'), (.6, '#ffc654'), (1, '#ffe0a0')]); return put(c, smooth(.30, 0, u), '#a86cf4', .75)
-    fins = [dict(name='lưng', root=('top', .275, .735, .010), rel=[(0, .010, .030), (.08, .026, .062), (.17, .032, .068), (.42, .038, .056), (.68, .052, .062), (.86, .076, .058), (1, .078, .028)], n=11, u1=(0, .12, .5, 1), cells=C3, notch=lambda u: .20 * (1 - u) ** 1.3, paint=dors, bend=-.03, wave=(.006, 1.4, 0)),
-            dict(name='hậu môn', root=('bot', .51, .715, .010), rel=[(0, .018, .030), (.2, .045, .074), (.5, .074, .086), (.8, .088, .064), (1, .074, .022)], n=6, n1=2, paint=fin, bend=.03, wave=(.005, 1.0, .2)),
-            dict(name='đuôi', root=[(0, .742, .046), (1, .742, -.034)], tip=fork(1.0, .185, .855, .32), n=11, u1=(0, .14, .5, .86, 1), rows=(0, .42, .76, 1), paint=tail, bend=lobes(.085), wave=(.005, 1.0, .1)),
-            dict(name='bụng', frame=(.265, -.100, 12, 26, 14, .08), root=[(0, 0, .012), (1, 0, -.012)], tip=[(0, .205, -.004), (.25, .165, -.028), (.6, .110, -.046), (1, .045, -.036)], n=4, n1=1, rows=(0, .5, 1), paint=pel, wave=(.004, .8, 0)),
-            dict(name='ngực', mask=1, frame=(.275, -.052, 30, 10, 20, .10), root=[(0, 0, .018), (1, 0, -.020)], tip=[(0, .165, .040), (.2, .205, .024), (.45, .212, -.010), (.75, .165, -.048), (1, .095, -.052)], n=6, n1=1, rows=(0, .5, 1), paint=fin, wave=(.004, .9, .1))]
+    fins = [dict(name='dorsal', root=('top', .275, .735, .010), rel=[(0, .010, .030), (.08, .026, .062), (.17, .032, .068), (.42, .038, .056), (.68, .052, .062), (.86, .076, .058), (1, .078, .028)], n=11, u1=(0, .12, .5, 1), cells=C3, notch=lambda u: .20 * (1 - u) ** 1.3, paint=dors, bend=-.03, wave=(.006, 1.4, 0)),
+            dict(name='anal', root=('bot', .51, .715, .010), rel=[(0, .018, .030), (.2, .045, .074), (.5, .074, .086), (.8, .088, .064), (1, .074, .022)], n=6, n1=2, paint=fin, bend=.03, wave=(.005, 1.0, .2)),
+            dict(name='tail', root=[(0, .742, .046), (1, .742, -.034)], tip=fork(1.0, .185, .855, .32), n=11, u1=(0, .14, .5, .86, 1), rows=(0, .42, .76, 1), paint=tail, bend=lobes(.085), wave=(.005, 1.0, .1)),
+            dict(name='pelvic', frame=(.265, -.100, 12, 26, 14, .08), root=[(0, 0, .012), (1, 0, -.012)], tip=[(0, .205, -.004), (.25, .165, -.028), (.6, .110, -.046), (1, .045, -.036)], n=4, n1=1, rows=(0, .5, 1), paint=pel, wave=(.004, .8, 0)),
+            dict(name='pectoral', mask=1, frame=(.275, -.052, 30, 10, 20, .10), root=[(0, 0, .018), (1, 0, -.020)], tip=[(0, .165, .040), (.2, .205, .024), (.45, .212, -.010), (.75, .165, -.048), (1, .095, -.052)], n=6, n1=1, rows=(0, .5, 1), paint=fin, wave=(.004, .9, .1))]
     return dict(body=body, paint=paint, pats=pats, fins=fins, eye=(.113, .022, .034), iris=dict(rim='#ffb040', out='#4a25e0', mid='#6a3cff', shade=.35, **{'in': '#b48cff'}), pupil=.58, mouth=[(0, -.002), (.022, -.009), (.046, -.022)], gill=R((338, 184), (321, 200), (314, 218), (320, 238), (344, 254)), silver=.25)
 
 @species
@@ -354,11 +354,11 @@ def fusilier(lod):
     def fin(u, r, k, d, y, R, mk): return grad(r, [(0, '#ffd90f'), (1, '#ffe95a')])
     def anal(u, r, k, d, y, R, mk): return grad(r, [(0, '#dcebff'), (1, '#f4f2ff')])
     def pec(u, r, k, d, y, R, mk): return grad(r, [(0, '#a8ccff'), (.4, '#dfe6ff'), (1, '#ffeaf4')])
-    fins = [dict(name='lưng', root=('top', .29, .755, .008), rel=[(0, .012, .022), (.12, .034, .046), (.35, .044, .038), (.7, .048, .030), (.92, .050, .026), (1, .040, .012)], n=10, u1=(0, .12, 1), cells=C3, notch=lambda u: .22 * (1 - u), paint=fin, bend=-.03, wave=(.004, 1.3, 0)),
-            dict(name='hậu môn', root=('bot', .56, .755, .008), rel=[(0, .016, .024), (.2, .040, .036), (.6, .050, .024), (1, .036, .010)], n=5, n1=2, paint=anal, bend=.03, wave=(.004, 1, .2)),
-            dict(name='đuôi', root=[(0, .795, .036), (1, .795, -.022)], tip=[(u, d, y + .006) for u, d, y in fork(1.0, .176, .876, .36)], n=11, u1=(0, .14, .5, .86, 1), rows=(0, .42, .76, 1), paint=fin, bend=lobes(.05), wave=(.004, 1, .1)),
-            dict(name='bụng', frame=(.300, -.106, 10, 24, 10, .08), root=[(0, 0, .010), (1, 0, -.010)], tip=[(0, .120, .002), (.35, .100, -.018), (.7, .070, -.030), (1, .032, -.024)], n=3, n1=1, rows=(0, 1), paint=anal, wave=(.003, .8, 0)),
-            dict(name='ngực', mask=1, frame=(.262, -.030, 22, 6, 16, .08), root=[(0, 0, .013), (1, 0, -.014)], tip=[(0, .225, -.004), (.25, .185, -.020), (.6, .115, -.036), (1, .052, -.032)], n=5, n1=1, rows=(0, .5, 1), paint=pec, bend=lambda u: .05 * (1 - u), wave=(.003, .9, .1))]
+    fins = [dict(name='dorsal', root=('top', .29, .755, .008), rel=[(0, .012, .022), (.12, .034, .046), (.35, .044, .038), (.7, .048, .030), (.92, .050, .026), (1, .040, .012)], n=10, u1=(0, .12, 1), cells=C3, notch=lambda u: .22 * (1 - u), paint=fin, bend=-.03, wave=(.004, 1.3, 0)),
+            dict(name='anal', root=('bot', .56, .755, .008), rel=[(0, .016, .024), (.2, .040, .036), (.6, .050, .024), (1, .036, .010)], n=5, n1=2, paint=anal, bend=.03, wave=(.004, 1, .2)),
+            dict(name='tail', root=[(0, .795, .036), (1, .795, -.022)], tip=[(u, d, y + .006) for u, d, y in fork(1.0, .176, .876, .36)], n=11, u1=(0, .14, .5, .86, 1), rows=(0, .42, .76, 1), paint=fin, bend=lobes(.05), wave=(.004, 1, .1)),
+            dict(name='pelvic', frame=(.300, -.106, 10, 24, 10, .08), root=[(0, 0, .010), (1, 0, -.010)], tip=[(0, .120, .002), (.35, .100, -.018), (.7, .070, -.030), (1, .032, -.024)], n=3, n1=1, rows=(0, 1), paint=anal, wave=(.003, .8, 0)),
+            dict(name='pectoral', mask=1, frame=(.262, -.030, 22, 6, 16, .08), root=[(0, 0, .013), (1, 0, -.014)], tip=[(0, .225, -.004), (.25, .185, -.020), (.6, .115, -.036), (1, .052, -.032)], n=5, n1=1, rows=(0, .5, 1), paint=pec, bend=lambda u: .05 * (1 - u), wave=(.003, .9, .1))]
     return dict(body=body, paint=paint, pats=pats, fins=fins, eye=(.103, .018, .029), iris=dict(rim='#12346e', out='#7fa9d4', mid='#d3e4f2', shade=.5, **{'in': '#fdfbe8'}), pupil=.64, mouth=[(0, -.001), (.024, -.007), (.050, -.021)], gill=R((845, 352), (826, 384), (820, 415), (826, 447), (848, 478), (884, 497)), silver=lambda d, y, v, R: np.where(np.isin(R, ['yel', 'yel2']), .35, .45 + .4 * smooth(.5, -.4, v)), rough=.28, orbit=.08)
 
 @species
@@ -378,11 +378,11 @@ def clown(lod):
             P.append(band(f'w{i}', a, b, st, .004 if l else 0, on))
         return P
     def fin(u, r, k, d, y, R, mk): c = grad(r, [(0, '#f2620a'), (.5, '#ff7d18'), (1, '#ff9430')]); put(c, R == 'w2', '#f2f5f6'); put(c, R == 'k2', '#080708'); return put(c, mk if lod == 0 else (r > .9) & (R != 'w2'), '#070607', 1 if lod == 0 else .45)
-    fins = [dict(name='lưng', pats=True, root=('top', .245, .735, .012), rel=[(0, .016, .040), (.12, .040, .080), (.26, .048, .076), (.40, .046, .052), (.52, .040, .048), (.66, .050, .086), (.82, .072, .098), (.94, .086, .068), (1, .066, .024)], n=10, u1=(0, .14, .45, .72, 1), margin=.88, rows=(0, .5, 1), notch=0, paint=fin, bend=-.03, wave=(.006, 1.4, 0)),
-            dict(name='hậu môn', root=('bot', .54, .735, .012), rel=[(0, .016, .040), (.3, .050, .086), (.65, .082, .090), (.88, .090, .062), (1, .062, .022)], n=6, n1=2, margin=.86, rows=(0, .5, 1), paint=fin, bend=.03, wave=(.005, 1, .2)),
-            dict(name='đuôi', root=[(0, .782, .070), (1, .782, -.062)], tip=[(0, .915, .128), (.14, .965, .114), (.32, .992, .070), (.5, 1.0, .003), (.68, .992, -.064), (.86, .965, -.108), (1, .915, -.120)], n=9, u1=(0, .3, .7, 1), margin=.86, rows=(0, .45, 1), paint=fin, bend=lambda u: .05 * (2 * u - 1), wave=(.005, 1, .1)),
-            dict(name='bụng', frame=(.290, -.150, 16, 34, 14, .10), root=[(0, 0, .016), (1, 0, -.016)], tip=[(0, .125, .024), (.25, .162, .002), (.55, .152, -.034), (.8, .110, -.054), (1, .060, -.046)], n=4, n1=1, margin=.80, rows=(0, .45, 1), paint=fin, wave=(.004, .8, 0)),
-            dict(name='ngực', mask=1, frame=(.285, -.034, 34, 6, 24, .12), root=[(0, 0, .026), (1, 0, -.028)], tip=[(0, .110, .074), (.18, .160, .068), (.42, .192, .026), (.66, .184, -.026), (.85, .140, -.066), (1, .085, -.068)], n=6, u1=(0, .5, 1), margin=.87, rows=(0, .5, 1), paint=fin, wave=(.004, .9, .1))]
+    fins = [dict(name='dorsal', pats=True, root=('top', .245, .735, .012), rel=[(0, .016, .040), (.12, .040, .080), (.26, .048, .076), (.40, .046, .052), (.52, .040, .048), (.66, .050, .086), (.82, .072, .098), (.94, .086, .068), (1, .066, .024)], n=10, u1=(0, .14, .45, .72, 1), margin=.88, rows=(0, .5, 1), notch=0, paint=fin, bend=-.03, wave=(.006, 1.4, 0)),
+            dict(name='anal', root=('bot', .54, .735, .012), rel=[(0, .016, .040), (.3, .050, .086), (.65, .082, .090), (.88, .090, .062), (1, .062, .022)], n=6, n1=2, margin=.86, rows=(0, .5, 1), paint=fin, bend=.03, wave=(.005, 1, .2)),
+            dict(name='tail', root=[(0, .782, .070), (1, .782, -.062)], tip=[(0, .915, .128), (.14, .965, .114), (.32, .992, .070), (.5, 1.0, .003), (.68, .992, -.064), (.86, .965, -.108), (1, .915, -.120)], n=9, u1=(0, .3, .7, 1), margin=.86, rows=(0, .45, 1), paint=fin, bend=lambda u: .05 * (2 * u - 1), wave=(.005, 1, .1)),
+            dict(name='pelvic', frame=(.290, -.150, 16, 34, 14, .10), root=[(0, 0, .016), (1, 0, -.016)], tip=[(0, .125, .024), (.25, .162, .002), (.55, .152, -.034), (.8, .110, -.054), (1, .060, -.046)], n=4, n1=1, margin=.80, rows=(0, .45, 1), paint=fin, wave=(.004, .8, 0)),
+            dict(name='pectoral', mask=1, frame=(.285, -.034, 34, 6, 24, .12), root=[(0, 0, .026), (1, 0, -.028)], tip=[(0, .110, .074), (.18, .160, .068), (.42, .192, .026), (.66, .184, -.026), (.85, .140, -.066), (1, .085, -.068)], n=6, u1=(0, .5, 1), margin=.87, rows=(0, .5, 1), paint=fin, wave=(.004, .9, .1))]
     return dict(body=body, paint=paint, pats=pats, fins=fins, eye=(.090, .050, .027), iris=dict(rim='#1a0c06', out='#e8570a', mid='#ff8a2a', **{'in': '#ffb060'}), pupil=.64, mouth=[(0, -.010), (.024, -.020), (.056, -.024)], gill=[(.146, .055), (.156, .030), (.158, -.005), (.150, -.045), (.130, -.085), (.105, -.106)], gillh=.0022, gillw=.0022, silver=.22, mouthh=.0035, mouthw=.0024, mesh={0: (23, .048, 5), 1: (7, .3, 1)})
 
 @species
@@ -401,12 +401,12 @@ def jack(lod):
     def anal(u, r, k, d, y, R, mk): return grad(r, [(0, '#c4d0d2'), (.6, '#a3b4b6'), (1, '#929f95')])
     def tail(u, r, k, d, y, R, mk): c = grad(r, [(0, '#7d8d84'), (.5, '#5f6f64'), (1, '#33403f')]); return put(c, smooth(.55, 1, np.abs(2 * u - 1)), '#22292c', .6)
     def pec(u, r, k, d, y, R, mk): return grad(r, [(0, '#aebcc0'), (1, '#e3e9e4')])
-    fins = [dict(name='lưng1', root=('top', .325, .455, .008), rel=[(0, .014, .022), (.2, .036, .048), (.55, .040, .036), (1, .024, .008)], n=5, n1=1, cells=C3, notch=.20, paint=fin, bend=-.03, wave=(.003, 1, 0)),
-            dict(name='lưng2', root=('top', .465, .81, .008), rel=[(0, .112, .066), (.10, .078, .040), (.22, .056, .030), (.45, .040, .022), (.75, .030, .014), (1, .018, .006)], n=9, u1=(0, .2, .5, 1), paint=fin, bend=lambda u: -.07 * (1 - u), wave=(.003, 1, .1)),
-            dict(name='hậu môn', root=('bot', .505, .81, .008), rel=[(0, .108, .068), (.10, .076, .040), (.22, .054, .028), (.45, .038, .020), (.75, .028, .012), (1, .018, .006)], n=9, u1=(0, .2, .5, 1), paint=anal, bend=lambda u: .07 * (1 - u), wave=(.003, 1, .3)),
-            dict(name='đuôi', root=[(0, .828, .002), (1, .828, -.021)], tip=[(u, d, y - .008) for u, d, y in fork(1.0, .192, .880, .30)], n=10, u1=(0, .15, .5, .85, 1), rows=(0, .42, .76, 1), paint=tail, bend=lobes(.11), wave=(.004, 1, .1)),
-            dict(name='bụng', frame=(.265, -.116, 9, 18, 8, .06), root=[(0, 0, .010), (1, 0, -.010)], tip=[(0, .105, .002), (.4, .086, -.018), (1, .030, -.020)], n=3, n1=1, rows=(0, 1), paint=anal, wave=(.003, .8, 0)),
-            dict(name='ngực', mask=1, frame=(.276, -.022, 15, 4, 12, .05), root=[(0, 0, .015), (1, 0, -.016)], tip=[(0, .275, -.030), (.18, .225, -.028), (.45, .155, -.032), (.75, .095, -.034), (1, .050, -.030)], n=5, u1=(0, .4, 1), rows=(0, .4, .75, 1), paint=pec, bend=lambda u: .09 * (1 - u), wave=(.003, .9, .1))]
+    fins = [dict(name='dorsal1', root=('top', .325, .455, .008), rel=[(0, .014, .022), (.2, .036, .048), (.55, .040, .036), (1, .024, .008)], n=5, n1=1, cells=C3, notch=.20, paint=fin, bend=-.03, wave=(.003, 1, 0)),
+            dict(name='dorsal2', root=('top', .465, .81, .008), rel=[(0, .112, .066), (.10, .078, .040), (.22, .056, .030), (.45, .040, .022), (.75, .030, .014), (1, .018, .006)], n=9, u1=(0, .2, .5, 1), paint=fin, bend=lambda u: -.07 * (1 - u), wave=(.003, 1, .1)),
+            dict(name='anal', root=('bot', .505, .81, .008), rel=[(0, .108, .068), (.10, .076, .040), (.22, .054, .028), (.45, .038, .020), (.75, .028, .012), (1, .018, .006)], n=9, u1=(0, .2, .5, 1), paint=anal, bend=lambda u: .07 * (1 - u), wave=(.003, 1, .3)),
+            dict(name='tail', root=[(0, .828, .002), (1, .828, -.021)], tip=[(u, d, y - .008) for u, d, y in fork(1.0, .192, .880, .30)], n=10, u1=(0, .15, .5, .85, 1), rows=(0, .42, .76, 1), paint=tail, bend=lobes(.11), wave=(.004, 1, .1)),
+            dict(name='pelvic', frame=(.265, -.116, 9, 18, 8, .06), root=[(0, 0, .010), (1, 0, -.010)], tip=[(0, .105, .002), (.4, .086, -.018), (1, .030, -.020)], n=3, n1=1, rows=(0, 1), paint=anal, wave=(.003, .8, 0)),
+            dict(name='pectoral', mask=1, frame=(.276, -.022, 15, 4, 12, .05), root=[(0, 0, .015), (1, 0, -.016)], tip=[(0, .275, -.030), (.18, .225, -.028), (.45, .155, -.032), (.75, .095, -.034), (1, .050, -.030)], n=5, u1=(0, .4, 1), rows=(0, .4, .75, 1), paint=pec, bend=lambda u: .09 * (1 - u), wave=(.003, .9, .1))]
     return dict(body=body, paint=paint, pats=pats, fins=fins, eye=(.108, -.002, .031), iris=dict(rim='#2a3438', out='#8f9a98', mid='#dfe3d8', shade=.45, **{'in': '#f7e9b8'}), pupil=.62, mouth=[(0, -.036), (.036, -.048), (.082, -.063)], gill=R((224, 218), (233, 228), (236, 240), (229, 254), (208, 267)), silver=lambda d, y, v, R: np.where(R == 'scute', .3, np.where(R == 'spot', 0, .35 + .6 * smooth(.95, .3, v))), rough=.25, gillh=.0036, neye=13, bump=lambda P: .0045 * np.exp(-((P[:, 1] - np.interp(P[:, 0], [.50, .84], [.036, -.010])) / .0065) ** 2) * smooth(.50, .62, P[:, 0]))
 
 @species
@@ -425,11 +425,11 @@ def bluetang(lod):
     def fin(u, r, k, d, y, R, mk): c = grad(r, [(0, '#1c50f4'), (1, '#3f78ff')]); return put(c, mk, '#05060a')
     def tail(u, r, k, d, y, R, mk): c = np.tile(H('#06070b'), (len(u), 1)); return put(c, R == 'yel', '#ffdd1a')
     def pec(u, r, k, d, y, R, mk): c = grad(r, [(0, '#1c4ce8'), (.45, '#2a62f8'), (.62, '#ffd414'), (1, '#ffe040')]); return put(c, (u < .12) & (r > .3), '#05060a')
-    fins = [dict(name='lưng', root=('top', .205, .775, .008), rel=[(0, .016, .016), (.08, .028, .034), (.4, .030, .040), (.8, .036, .044), (.94, .040, .040), (1, .030, .014)], n=14, n1=3, margin=.84, rows=(0, 1), th=(.0055, .0006), paint=fin, bend=-.03, wave=(.004, 1.6, 0)),
-            dict(name='hậu môn', root=('bot', .43, .775, .008), rel=[(0, .014, .014), (.12, .028, .032), (.5, .032, .038), (.9, .038, .036), (1, .028, .012)], n=9, n1=2, margin=.84, rows=(0, 1), th=(.0055, .0006), paint=fin, bend=.03, wave=(.004, 1.2, .2)),
-            dict(name='đuôi', pats=True, root=[(0, .795, .026), (1, .795, -.030)], tip=[(0, 1.0, .126), (.12, .985, .098), (.3, .972, .055), (.5, .968, .002), (.7, .972, -.052), (.88, .985, -.096), (1, 1.0, -.124)], n=9, u1=(0, .5, 1), rows=(0, .5, 1), paint=tail, bend=lambda u: .05 * (2 * u - 1), wave=(.005, 1, .1)),
-            dict(name='bụng', frame=(.250, -.170, 8, 20, 8, .06), root=[(0, 0, .009), (1, 0, -.009)], tip=[(0, .110, .000), (.4, .092, -.014), (1, .030, -.016)], n=3, n1=1, rows=(0, 1), paint=fin, wave=(.003, .8, 0)),
-            dict(name='ngực', mask=1, frame=(.225, -.022, 30, 10, 20, .10), root=[(0, 0, .017), (1, 0, -.018)], tip=[(0, .165, .030), (.2, .178, .010), (.5, .165, -.024), (.8, .115, -.046), (1, .070, -.042)], n=6, u1=(0, .5, 1), rows=(0, .62, 1), paint=pec, wave=(.004, .9, .1))]
+    fins = [dict(name='dorsal', root=('top', .205, .775, .008), rel=[(0, .016, .016), (.08, .028, .034), (.4, .030, .040), (.8, .036, .044), (.94, .040, .040), (1, .030, .014)], n=14, n1=3, margin=.84, rows=(0, 1), th=(.0055, .0006), paint=fin, bend=-.03, wave=(.004, 1.6, 0)),
+            dict(name='anal', root=('bot', .43, .775, .008), rel=[(0, .014, .014), (.12, .028, .032), (.5, .032, .038), (.9, .038, .036), (1, .028, .012)], n=9, n1=2, margin=.84, rows=(0, 1), th=(.0055, .0006), paint=fin, bend=.03, wave=(.004, 1.2, .2)),
+            dict(name='tail', pats=True, root=[(0, .795, .026), (1, .795, -.030)], tip=[(0, 1.0, .126), (.12, .985, .098), (.3, .972, .055), (.5, .968, .002), (.7, .972, -.052), (.88, .985, -.096), (1, 1.0, -.124)], n=9, u1=(0, .5, 1), rows=(0, .5, 1), paint=tail, bend=lambda u: .05 * (2 * u - 1), wave=(.005, 1, .1)),
+            dict(name='pelvic', frame=(.250, -.170, 8, 20, 8, .06), root=[(0, 0, .009), (1, 0, -.009)], tip=[(0, .110, .000), (.4, .092, -.014), (1, .030, -.016)], n=3, n1=1, rows=(0, 1), paint=fin, wave=(.003, .8, 0)),
+            dict(name='pectoral', mask=1, frame=(.225, -.022, 30, 10, 20, .10), root=[(0, 0, .017), (1, 0, -.018)], tip=[(0, .165, .030), (.2, .178, .010), (.5, .165, -.024), (.8, .115, -.046), (1, .070, -.042)], n=6, u1=(0, .5, 1), rows=(0, .62, 1), paint=pec, wave=(.004, .9, .1))]
     return dict(body=body, paint=paint, pats=pats, fins=fins, eye=(.138, .080, .027), iris=dict(rim='#8a7a20', out='#0c0e10', mid='#14161a', far='#050506', lid='#05060a', **{'in': '#4a4418'}), pupil=.62, mouth=[(0, -.022), (.018, -.028), (.034, -.036)], mouthw=.0026, gill=[(.236, .060), (.226, .020), (.206, -.018), (.176, -.050), (.146, -.068)], keel=.40, gillh=.0025, gillw=.0022, silver=.2, grain=.03, mesh={0: (26, .04, 6), 1: (7, .3, 1)})
 
 @species
@@ -452,11 +452,11 @@ def butterfly(lod):
     def fin(u, r, k, d, y, R, mk): c = grad(r, [(0, '#ffcc08'), (1, '#ffe432')]); put(c, R == 'k2', '#0b0908'); return put(c, mk, '#1a0f08')
     def tail(u, r, k, d, y, R, mk): c = grad(r, [(0, '#ffd010'), (.55, '#ffdc24'), (.58, '#ffdc24'), (.66, '#7a2c0a'), (.74, '#7a2c0a')] if lod == 0 else [(0, '#ffd010'), (1, '#ffe45a')]); return put(c, mk, '#e8f0f2')
     pec = lambda u, r, k, d, y, R, mk: grad(r, [(0, '#ffd010'), (.5, '#ffe45a'), (1, '#fff6c0')])
-    fins = [dict(name='lưng', pats=True, root=('top', .205, .845, .012), tip=[(0, .222, .262), (.10, .275, .318), (.25, .375, .352), (.42, .490, .356), (.60, .620, .334), (.76, .745, .300), (.87, .850, .252), (.95, .912, .182), (1, .905, .110)], n=12, u1=(0, .25, .6, .85, 1), margin=.90, rows=(0, 1), paint=fin, trans=(.10, .75), th=(.0075, .0006), bend=-.02, wave=(.005, 1.5, 0), dark=.86),
-            dict(name='hậu môn', root=('bot', .46, .845, .012), tip=[(0, .490, -.262), (.2, .585, -.284), (.45, .700, -.284), (.68, .815, -.246), (.87, .895, -.176), (1, .895, -.100)], n=8, n1=3, margin=.90, rows=(0, 1), paint=fin, trans=(.10, .75), th=(.0075, .0006), bend=.02, wave=(.005, 1.2, .2), dark=.86),
-            dict(name='đuôi', root=[(0, .848, .056), (1, .848, -.052)], tip=[(0, .955, .100), (.25, .988, .062), (.5, 1.0, .002), (.75, .988, -.058), (1, .955, -.096)], n=7, u1=(0, .5, 1), rows=(0, .58, .68, 1), margin=.76, paint=tail, bend=lambda u: .04 * (2 * u - 1), wave=(.005, 1, .1)),
-            dict(name='bụng', frame=(.300, -.218, 10, 34, 10, .08), root=[(0, 0, .012), (1, 0, -.012)], tip=[(0, .135, .004), (.35, .125, -.020), (.7, .085, -.034), (1, .040, -.028)], n=4, n1=1, rows=(0, 1), paint=fin, wave=(.004, .8, 0)),
-            dict(name='ngực', mask=1, frame=(.300, -.080, 30, 4, 22, .10), root=[(0, 0, .018), (1, 0, -.020)], tip=[(0, .135, .044), (.25, .158, .022), (.5, .150, -.012), (.8, .110, -.042), (1, .065, -.044)], n=5, n1=1, rows=(0, .5, 1), paint=pec, wave=(.004, .9, .1))]
+    fins = [dict(name='dorsal', pats=True, root=('top', .205, .845, .012), tip=[(0, .222, .262), (.10, .275, .318), (.25, .375, .352), (.42, .490, .356), (.60, .620, .334), (.76, .745, .300), (.87, .850, .252), (.95, .912, .182), (1, .905, .110)], n=12, u1=(0, .25, .6, .85, 1), margin=.90, rows=(0, 1), paint=fin, trans=(.10, .75), th=(.0075, .0006), bend=-.02, wave=(.005, 1.5, 0), dark=.86),
+            dict(name='anal', root=('bot', .46, .845, .012), tip=[(0, .490, -.262), (.2, .585, -.284), (.45, .700, -.284), (.68, .815, -.246), (.87, .895, -.176), (1, .895, -.100)], n=8, n1=3, margin=.90, rows=(0, 1), paint=fin, trans=(.10, .75), th=(.0075, .0006), bend=.02, wave=(.005, 1.2, .2), dark=.86),
+            dict(name='tail', root=[(0, .848, .056), (1, .848, -.052)], tip=[(0, .955, .100), (.25, .988, .062), (.5, 1.0, .002), (.75, .988, -.058), (1, .955, -.096)], n=7, u1=(0, .5, 1), rows=(0, .58, .68, 1), margin=.76, paint=tail, bend=lambda u: .04 * (2 * u - 1), wave=(.005, 1, .1)),
+            dict(name='pelvic', frame=(.300, -.218, 10, 34, 10, .08), root=[(0, 0, .012), (1, 0, -.012)], tip=[(0, .135, .004), (.35, .125, -.020), (.7, .085, -.034), (1, .040, -.028)], n=4, n1=1, rows=(0, 1), paint=fin, wave=(.004, .8, 0)),
+            dict(name='pectoral', mask=1, frame=(.300, -.080, 30, 4, 22, .10), root=[(0, 0, .018), (1, 0, -.020)], tip=[(0, .135, .044), (.25, .158, .022), (.5, .150, -.012), (.8, .110, -.042), (1, .065, -.044)], n=5, n1=1, rows=(0, .5, 1), paint=pec, wave=(.004, .9, .1))]
     return dict(body=body, paint=paint, pats=pats, fins=fins, eye=(.134, .034, .026), iris=dict(rim='#1a1410', out='#15100c', mid='#2a1c10', far='#050506', lid='#0b0908', **{'in': '#6a4a18'}), pupil=.64, mouth=[(0, 0), (.014, -.005), (.028, -.012)], mouthw=.0026, mouthh=.004, gill=[(.232, .070), (.246, .020), (.244, -.040), (.222, -.092), (.185, -.128)], keel=.40, gillh=.003, gillw=.0026, silver=.22, mesh={0: (24, .05, 6), 1: (7, .3, 1)})
 
 @species
@@ -478,11 +478,11 @@ def idol(lod):
     def anal(u, r, k, d, y, R, mk): return paint(d, y, 0 * d, R)
     def tail(u, r, k, d, y, R, mk): c = grad(r, [(0, '#ffe020'), (.10, '#f6f4e0'), (.18, '#f0f4f4'), (.22, '#0b0a0d'), (1, '#0b0a0d')] if lod == 0 else [(0, '#0b0a0d'), (1, '#0b0a0d')]); return put(c, mk, '#dfeaf2')
     pel = lambda u, r, k, d, y, R, mk: put(np.tile(H('#0c0b0e'), (len(u), 1)), u < .02, '#c8d4dc'); pec = lambda u, r, k, d, y, R, mk: grad(r, [(0, '#1a181a'), (.5, '#6a6a70'), (1, '#b8bcc4')])
-    fins = [dict(name='lưng', pats=True, root=('top', .285, .795, .012), tip=R1([(0, 868, 322), (.10, 830, 299), (.22, 775, 279), (.33, 712, 263), (.40, 650, 254), (.45, 660, 274), (.52, 697, 297), (.62, 690, 328), (.74, 655, 358), (.86, 612, 390), (1, 556, 434)], R), n=11, u1=(0, .40, .55, 1), margin=.90, rows=(0, .5, 1), paint=fin, trans=(.10, .75), th=(.0075, .0006), wave=(.004, 1.2, 0), dark=.88, cor=.25),
-            dict(name='hậu môn', pats=True, root=('bot', .455, .795, .012), tip=R1([(0, 742, 659), (.18, 660, 655), (.32, 570, 654), (.44, 483, 649), (.54, 508, 625), (.68, 527, 603), (.82, 523, 565), (1, 527, 512)], R), n=8, u1=(0, .44, 1), rows=(0, .5, 1), paint=anal, trans=(.10, .7), th=(.0075, .0006), wave=(.004, 1, .2), dark=.88, cor=.25),
-            dict(name='đuôi', root=[(0, .802, .062), (1, .802, -.022)], tip=[(0, 1.012, .128), (.12, .980, .100), (.3, .954, .055), (.5, .944, .002), (.7, .952, -.052), (.88, .970, -.096), (1, .996, -.124)], n=8, u1=(0, .5, 1), rows=(0, .22, .6, 1), margin=.88, paint=tail, bend=lambda u: .06 * (2 * u - 1), wave=(.005, 1, .1), dark=.88),
-            dict(name='bụng', frame=(.330, -.176, 5, 13, 5, .03), root=[(0, 0, -.018), (1, 0, .018)], tip=[(0, .245, -.030), (.3, .190, -.008), (.7, .110, .016), (1, .045, .022)], n=4, n1=1, rows=(0, 1), paint=pel, trans=(.1, .5), wave=(.003, .8, 0)),
-            dict(name='ngực', mask=1, frame=(.270, -.040, 26, 8, 18, .08), root=[(0, 0, .016), (1, 0, -.017)], tip=[(0, .130, .022), (.3, .134, -.006), (.7, .100, -.034), (1, .052, -.036)], n=5, n1=1, rows=(0, .5, 1), paint=pec, wave=(.004, .9, .1))]
+    fins = [dict(name='dorsal', pats=True, root=('top', .285, .795, .012), tip=R1([(0, 868, 322), (.10, 830, 299), (.22, 775, 279), (.33, 712, 263), (.40, 650, 254), (.45, 660, 274), (.52, 697, 297), (.62, 690, 328), (.74, 655, 358), (.86, 612, 390), (1, 556, 434)], R), n=11, u1=(0, .40, .55, 1), margin=.90, rows=(0, .5, 1), paint=fin, trans=(.10, .75), th=(.0075, .0006), wave=(.004, 1.2, 0), dark=.88, cor=.25),
+            dict(name='anal', pats=True, root=('bot', .455, .795, .012), tip=R1([(0, 742, 659), (.18, 660, 655), (.32, 570, 654), (.44, 483, 649), (.54, 508, 625), (.68, 527, 603), (.82, 523, 565), (1, 527, 512)], R), n=8, u1=(0, .44, 1), rows=(0, .5, 1), paint=anal, trans=(.10, .7), th=(.0075, .0006), wave=(.004, 1, .2), dark=.88, cor=.25),
+            dict(name='tail', root=[(0, .802, .062), (1, .802, -.022)], tip=[(0, 1.012, .128), (.12, .980, .100), (.3, .954, .055), (.5, .944, .002), (.7, .952, -.052), (.88, .970, -.096), (1, .996, -.124)], n=8, u1=(0, .5, 1), rows=(0, .22, .6, 1), margin=.88, paint=tail, bend=lambda u: .06 * (2 * u - 1), wave=(.005, 1, .1), dark=.88),
+            dict(name='pelvic', frame=(.330, -.176, 5, 13, 5, .03), root=[(0, 0, -.018), (1, 0, .018)], tip=[(0, .245, -.030), (.3, .190, -.008), (.7, .110, .016), (1, .045, .022)], n=4, n1=1, rows=(0, 1), paint=pel, trans=(.1, .5), wave=(.003, .8, 0)),
+            dict(name='pectoral', mask=1, frame=(.270, -.040, 26, 8, 18, .08), root=[(0, 0, .016), (1, 0, -.017)], tip=[(0, .130, .022), (.3, .134, -.006), (.7, .100, -.034), (1, .052, -.036)], n=5, n1=1, rows=(0, .5, 1), paint=pec, wave=(.004, .9, .1))]
     def extra(acc, sp, l): ribbon(acc, R((705, 268), (650, 254), (592, 246), (540, 240), (480, 232), (420, 228), (350, 228), (270, 234), (195, 240), (118, 254)), lambda t: .0016 + .0115 * (1 - t) ** 1.6, '#f6f7f2', l)
     return dict(body=body, paint=paint, pats=pats, fins=fins, extra=extra, eye=(.226, .080, .021), iris=dict(rim='#c8d0d8', out='#171316', mid='#241c1c', far='#3a3436', lid='#0a090b', **{'in': '#5a4030'}), pupil=.62, mouth=[(0, 0), (.020, -.004), (.042, -.010)], mouthw=.0026, mouthh=.004, lip=.15, gill=R((905, 420), (893, 460), (888, 520), (900, 575), (920, 600)), keel=.40, gillh=.0028, gillw=.0024, silver=.18, grain=.02, mesh={0: (25, .055, 5), 1: (5, .5, 1)})
 
@@ -508,11 +508,11 @@ def parrot(lod):
     def dors(u, r, k, d, y, R, mk): c = grad(r, [(0, '#17a08c'), (.32, '#1fae9c'), (.45, '#ff8f8a'), (.66, '#ff9e86'), (.80, '#20b49c')]); return put(c, mk, '#1690ee')
     def tail(u, r, k, d, y, R, mk): c = grad(r, [(0, '#38cfc8'), (.45, '#1fa8c8'), (1, '#1a78d8')]); return put(c, smooth(.68, .80, np.abs(2 * u - 1)), '#ff8a98', .85 * 1)
     def pec(u, r, k, d, y, R, mk): c = grad(u, [(0, '#1590e8'), (.14, '#18b8d8'), (.35, '#58c890'), (.7, '#7fd6b0'), (1, '#38c4c8')]); return c
-    fins = [dict(name='lưng', root=('top', .270, .800, .010), rel=[(0, .014, .030), (.07, .024, .046), (.45, .032, .050), (.8, .044, .054), (.95, .060, .048), (1, .044, .018)], n=10, n1=3, margin=.82, rows=(0, .40, .66, 1), paint=dors, bend=-.03, wave=(.005, 1.5, 0), dark=.84),
-            dict(name='hậu môn', root=('bot', .53, .800, .010), rel=[(0, .014, .024), (.12, .026, .038), (.5, .036, .044), (.88, .052, .040), (1, .042, .014)], n=6, n1=2, margin=.80, rows=(0, .45, 1), paint=dors, bend=.03, wave=(.004, 1.2, .2), dark=.84),
-            dict(name='đuôi', root=[(0, .805, .066), (1, .805, -.060)], tip=[(0, 1.0, .112), (.12, .984, .092), (.3, .972, .054), (.5, .968, .003), (.7, .972, -.048), (.88, .984, -.086), (1, 1.0, -.106)], n=8, u1=(0, .33, .67, 1), rows=(0, .5, 1), paint=tail, bend=lambda u: .04 * (2 * u - 1), wave=(.005, 1, .1), dark=.82),
-            dict(name='bụng', frame=(.300, -.138, 12, 26, 12, .08), root=[(0, 0, .012), (1, 0, -.012)], tip=[(0, .130, .002), (.35, .112, -.022), (.7, .078, -.036), (1, .036, -.028)], n=3, n1=1, rows=(0, 1), paint=dors, wave=(.003, .8, 0)),
-            dict(name='ngực', mask=1, frame=(.272, -.048, 32, -4, 22, .10), root=[(0, 0, .020), (1, 0, -.022)], tip=[(0, .185, .028), (.2, .180, .002), (.5, .150, -.036), (.8, .105, -.054), (1, .064, -.048)], n=5, n1=1, rows=(0, .5, 1), paint=pec, wave=(.004, .9, .1))]
+    fins = [dict(name='dorsal', root=('top', .270, .800, .010), rel=[(0, .014, .030), (.07, .024, .046), (.45, .032, .050), (.8, .044, .054), (.95, .060, .048), (1, .044, .018)], n=10, n1=3, margin=.82, rows=(0, .40, .66, 1), paint=dors, bend=-.03, wave=(.005, 1.5, 0), dark=.84),
+            dict(name='anal', root=('bot', .53, .800, .010), rel=[(0, .014, .024), (.12, .026, .038), (.5, .036, .044), (.88, .052, .040), (1, .042, .014)], n=6, n1=2, margin=.80, rows=(0, .45, 1), paint=dors, bend=.03, wave=(.004, 1.2, .2), dark=.84),
+            dict(name='tail', root=[(0, .805, .066), (1, .805, -.060)], tip=[(0, 1.0, .112), (.12, .984, .092), (.3, .972, .054), (.5, .968, .003), (.7, .972, -.048), (.88, .984, -.086), (1, 1.0, -.106)], n=8, u1=(0, .33, .67, 1), rows=(0, .5, 1), paint=tail, bend=lambda u: .04 * (2 * u - 1), wave=(.005, 1, .1), dark=.82),
+            dict(name='pelvic', frame=(.300, -.138, 12, 26, 12, .08), root=[(0, 0, .012), (1, 0, -.012)], tip=[(0, .130, .002), (.35, .112, -.022), (.7, .078, -.036), (1, .036, -.028)], n=3, n1=1, rows=(0, 1), paint=dors, wave=(.003, .8, 0)),
+            dict(name='pectoral', mask=1, frame=(.272, -.048, 32, -4, 22, .10), root=[(0, 0, .020), (1, 0, -.022)], tip=[(0, .185, .028), (.2, .180, .002), (.5, .150, -.036), (.8, .105, -.054), (1, .064, -.048)], n=5, n1=1, rows=(0, .5, 1), paint=pec, wave=(.004, .9, .1))]
     return dict(body=body, paint=paint, pats=pats, fins=fins, eye=(.150, .056, .021), iris=dict(rim='#12cfe0', out='#ff8a2a', mid='#ffb050', lid='#12cfe0', lidk=1.0, **{'in': '#ffd27a'}), pupil=.50, mouth=R((968, 456), (950, 460), (938, 463)), mouthh=.006, mouthw=.0032, lip=.4, gill=R((728, 392), (714, 420), (712, 448), (724, 482), (752, 518)), gillh=.0035, silver=.28, mesh={0: (24, .058, 4), 1: (8, .3, 2)})
 
 @species
@@ -530,11 +530,11 @@ def banner(lod):
     def anal(u, r, k, d, y, R, mk): c = paint(d, y, 0 * d, R); return put(c, mk & (u < .62), '#0c0a0b')
     def tail(u, r, k, d, y, R, mk): return grad(r, [(0, '#fff2b0'), (.18, '#ffd814'), (1, '#ffe440')])
     pel = lambda u, r, k, d, y, R, mk: np.tile(H('#0d0b0d'), (len(u), 1)); pec = lambda u, r, k, d, y, R, mk: grad(r, [(0, '#1a1406'), (.25, '#e8b80c'), (1, '#ffe34a')])
-    fins = [dict(name='lưng', root=('top', .475, .868, .012), tip=R1([(0, 708, 232), (.12, 662, 244), (.28, 605, 252), (.42, 552, 262), (.56, 508, 292), (.70, 474, 342), (.84, 450, 400), (.94, 443, 440), (1, 447, 464)], R), n=11, u1=(0, .28, .6, .85, 1), rows=(0, .5, 1), paint=dors, trans=(.30, .85), th=(.0075, .0006), wave=(.005, 1.3, 0)),
-            dict(name='hậu môn', pats=True, root=('bot', .560, .872, .012), tip=R1([(0, 598, 688), (.16, 540, 698), (.34, 462, 712), (.52, 385, 712), (.62, 342, 690), (.72, 350, 645), (.86, 385, 592), (1, 424, 544)], R), n=8, u1=(0, .3, .62, 1), margin=.88, rows=(0, .5, 1), paint=anal, trans=(.10, .7), th=(.0075, .0006), wave=(.004, 1, .2), dark=.90, cor=.25),
-            dict(name='đuôi', root=[(0, .872, .058), (1, .872, -.024)], tip=[(0, .990, .134), (.2, .985, .080), (.5, .990, .004), (.8, 1.0, -.078), (1, 1.012, -.132)], n=8, u1=(0, .5, 1), rows=(0, .5, 1), paint=tail, bend=lambda u: .05 * (2 * u - 1), wave=(.005, 1, .1)),
-            dict(name='bụng', frame=(.345, -.176, 10, 38, 10, .06), root=[(0, 0, .024), (1, 0, -.024)], tip=[(0, .170, .036), (.25, .205, .004), (.55, .178, -.040), (.8, .110, -.058), (1, .050, -.044)], n=4, n1=1, rows=(0, .5, 1), paint=pel, trans=(.1, .55), wave=(.004, .8, 0)),
-            dict(name='ngực', mask=1, frame=(.345, .020, 28, -22, 22, .10), root=[(0, 0, .020), (1, 0, -.022)], tip=[(0, .170, .036), (.25, .188, .010), (.5, .168, -.026), (.8, .115, -.050), (1, .065, -.046)], n=5, n1=1, rows=(0, .5, 1), paint=pec, wave=(.004, .9, .1))]
+    fins = [dict(name='dorsal', root=('top', .475, .868, .012), tip=R1([(0, 708, 232), (.12, 662, 244), (.28, 605, 252), (.42, 552, 262), (.56, 508, 292), (.70, 474, 342), (.84, 450, 400), (.94, 443, 440), (1, 447, 464)], R), n=11, u1=(0, .28, .6, .85, 1), rows=(0, .5, 1), paint=dors, trans=(.30, .85), th=(.0075, .0006), wave=(.005, 1.3, 0)),
+            dict(name='anal', pats=True, root=('bot', .560, .872, .012), tip=R1([(0, 598, 688), (.16, 540, 698), (.34, 462, 712), (.52, 385, 712), (.62, 342, 690), (.72, 350, 645), (.86, 385, 592), (1, 424, 544)], R), n=8, u1=(0, .3, .62, 1), margin=.88, rows=(0, .5, 1), paint=anal, trans=(.10, .7), th=(.0075, .0006), wave=(.004, 1, .2), dark=.90, cor=.25),
+            dict(name='tail', root=[(0, .872, .058), (1, .872, -.024)], tip=[(0, .990, .134), (.2, .985, .080), (.5, .990, .004), (.8, 1.0, -.078), (1, 1.012, -.132)], n=8, u1=(0, .5, 1), rows=(0, .5, 1), paint=tail, bend=lambda u: .05 * (2 * u - 1), wave=(.005, 1, .1)),
+            dict(name='pelvic', frame=(.345, -.176, 10, 38, 10, .06), root=[(0, 0, .024), (1, 0, -.024)], tip=[(0, .170, .036), (.25, .205, .004), (.55, .178, -.040), (.8, .110, -.058), (1, .050, -.044)], n=4, n1=1, rows=(0, .5, 1), paint=pel, trans=(.1, .55), wave=(.004, .8, 0)),
+            dict(name='pectoral', mask=1, frame=(.345, .020, 28, -22, 22, .10), root=[(0, 0, .020), (1, 0, -.022)], tip=[(0, .170, .036), (.25, .188, .010), (.5, .168, -.026), (.8, .115, -.050), (1, .065, -.046)], n=5, n1=1, rows=(0, .5, 1), paint=pec, wave=(.004, .9, .1))]
     def extra(acc, sp, l): ribbon(acc, R((742, 268), (722, 212), (682, 174), (640, 148), (590, 128), (540, 117), (475, 114), (400, 118), (330, 126), (270, 141), (210, 166), (148, 191)), lambda t: .0016 + .040 * (1 - t) ** 3.2 + .0085 * (1 - t), '#f8f8f4', l, th=.16)
     return dict(body=body, paint=paint, pats=pats, fins=fins, extra=extra, eye=(.148, .062, .030), iris=dict(rim='#1a1210', out='#3a2018', mid='#8a4a28', far='#0a0808', **{'in': '#e08a50'}), pupil=.56, mouth=[(0, 0), (.012, -.004), (.026, -.012)], mouthw=.0026, mouthh=.004, lip=.2, gill=R((806, 535), (797, 562), (794, 592), (803, 632), (825, 664)), keel=.40, gillh=.0025, gillw=.0022, silver=.22, grain=.02, mesh={0: (28, .048, 6), 1: (7, .4, 1)})
 
@@ -549,16 +549,16 @@ def sardine(lod):
     def fin(u, r, k, d, y, R, mk): return grad(r, [(0, '#7a98a0'), (1, '#b8c4b8')])
     def tail(u, r, k, d, y, R, mk): c = grad(r, [(0, '#8aa2a4'), (1, '#9aa690')]); return put(c, smooth(.6, 1, r), '#4a5a58', .5)
     def low(u, r, k, d, y, R, mk): return grad(r, [(0, '#e4ecec'), (1, '#f2f4ee')])
-    fins = [dict(name='lưng', root=('top', .355, .485, .008), rel=[(0, .060, .094), (.3, .062, .066), (.7, .052, .036), (1, .040, .018)], n=4, n1=1, rows=(0, 1), paint=fin, wave=(.003, 1, 0)),
-            dict(name='hậu môn', root=('bot', .60, .735, .008), rel=[(0, .022, .030), (.4, .030, .024), (1, .024, .010)], n=2, n1=1, rows=(0, 1), paint=low, wave=(.002, 1, 0)),
-            dict(name='đuôi', root=[(0, .815, .026), (1, .815, -.018)], tip=[(u, d, y + .003) for u, d, y in fork(1.0, .135, .885, .36)], n=6, u1=(0, .5, 1), rows=(0, .55, 1), paint=tail, bend=lobes(.05), wave=(.003, 1, .1)),
-            dict(name='bụng', frame=(.385, -.080, 8, 40, 8, .06), root=[(0, 0, .008), (1, 0, -.008)], tip=[(0, .075, .004), (.5, .062, -.014), (1, .026, -.016)], n=2, n1=1, rows=(0, 1), paint=low, wave=(.002, .8, 0)),
-            dict(name='ngực', mask=1, frame=(.215, -.046, 18, 14, 12, .06), root=[(0, 0, .009), (1, 0, -.009)], tip=[(0, .120, .004), (.4, .100, -.016), (1, .040, -.022)], n=3, n1=1, rows=(0, 1), paint=low, wave=(.002, .9, .1))]
-    if lod: fins = [f for f in fins if f['name'] in ('lưng', 'đuôi')]
+    fins = [dict(name='dorsal', root=('top', .355, .485, .008), rel=[(0, .060, .094), (.3, .062, .066), (.7, .052, .036), (1, .040, .018)], n=4, n1=1, rows=(0, 1), paint=fin, wave=(.003, 1, 0)),
+            dict(name='anal', root=('bot', .60, .735, .008), rel=[(0, .022, .030), (.4, .030, .024), (1, .024, .010)], n=2, n1=1, rows=(0, 1), paint=low, wave=(.002, 1, 0)),
+            dict(name='tail', root=[(0, .815, .026), (1, .815, -.018)], tip=[(u, d, y + .003) for u, d, y in fork(1.0, .135, .885, .36)], n=6, u1=(0, .5, 1), rows=(0, .55, 1), paint=tail, bend=lobes(.05), wave=(.003, 1, .1)),
+            dict(name='pelvic', frame=(.385, -.080, 8, 40, 8, .06), root=[(0, 0, .008), (1, 0, -.008)], tip=[(0, .075, .004), (.5, .062, -.014), (1, .026, -.016)], n=2, n1=1, rows=(0, 1), paint=low, wave=(.002, .8, 0)),
+            dict(name='pectoral', mask=1, frame=(.215, -.046, 18, 14, 12, .06), root=[(0, 0, .009), (1, 0, -.009)], tip=[(0, .120, .004), (.4, .100, -.016), (1, .040, -.022)], n=3, n1=1, rows=(0, 1), paint=low, wave=(.002, .9, .1))]
+    if lod: fins = [f for f in fins if f['name'] in ('dorsal', 'tail')]
     return dict(body=body, paint=paint, pats=pats, fins=fins, eye=(.084, .018, .024), iris=dict(rim='#5a6a6c', out='#c8d0c4', mid='#e8eadc', shade=.35, **{'in': '#f0e8c0'}), pupil=.56, neye=8, mouth=[(0, 0), (.022, -.006), (.050, -.024)], gill=[(.150, .050), (.176, .024), (.184, -.010), (.170, -.044), (.136, -.062)], gillh=.003, silver=lambda d, y, v, R: np.where(R == 'dot', .3, .30 + .70 * smooth(.62, .2, v)), rough=.22, mesh={0: (15, .06, 3), 1: (7, .3, 2)})
 
-# ================================================================ ĐỢT 2: mười loài mới
-def KH(y0=0.0): return ruler((56.6, 447.9 - y0), (1169.4, 447.9 - y0))  # khung đo: ảnh thật đã xoay cho mũi và chót đuôi nằm trên trục d
+# ================================================================ SECOND BATCH: ten new species
+def KH(y0=0.0): return ruler((56.6, 447.9 - y0), (1169.4, 447.9 - y0))  # measuring frame: the photograph is already rotated so that the nose and the end of the tail lie on the d axis
 
 @species
 def snapper(lod):
@@ -576,11 +576,11 @@ def snapper(lod):
     def dors(u, r, k, d, y, R, mk): return put(fin(u, r, k, d, y, R, mk), mk, '#fff3c4')
     def tail(u, r, k, d, y, R, mk): c = grad(r, [(0, '#ffc60e'), (.6, '#ffce16'), (1, '#f6b40a')]); return c
     def pec(u, r, k, d, y, R, mk): return grad(r, [(0, '#ffd23a'), (.5, '#ffe08a'), (1, '#fff0d0')])
-    fins = [dict(name='lưng', root=('top', .292, .745, .010), rel=[(0, .010, .036), (.07, .026, .070), (.16, .036, .080), (.30, .040, .070), (.50, .044, .046), (.60, .046, .044), (.74, .054, .054), (.90, .066, .050), (1, .058, .018)], n=11, u1=(0, .14, .55, .85, 1), cells=C3, notch=lambda u: .24 * smooth(.62, .5, u) * (1 - .4 * u), margin=.84, rows=(0, 1), paint=dors, bend=-.03, wave=(.005, 1.4, 0)),
-            dict(name='hậu môn', root=('bot', .575, .745, .010), rel=[(0, .020, .030), (.2, .045, .062), (.5, .062, .058), (.85, .062, .040), (1, .050, .014)], n=6, n1=2, paint=fin, bend=.03, wave=(.004, 1.0, .2)),
-            dict(name='đuôi', root=[(0, .795, .036), (1, .795, -.049)], tip=[(u, d, y - .004) for u, d, y in fork(1.0, .140, .945, .33)], n=10, u1=(0, .16, .5, .84, 1), rows=(0, .45, 1), paint=tail, bend=lobes(.05), wave=(.005, 1.0, .1)),
-            dict(name='bụng', frame=(.320, -.108, 12, 26, 12, .08), root=[(0, 0, .012), (1, 0, -.012)], tip=[(0, .160, .002), (.3, .140, -.022), (.65, .096, -.038), (1, .040, -.030)], n=4, n1=1, rows=(0, .5, 1), paint=pec, wave=(.004, .8, 0)),
-            dict(name='ngực', mask=1, frame=(.272, -.044, 28, 8, 18, .10), root=[(0, 0, .015), (1, 0, -.017)], tip=[(0, .215, .014), (.25, .205, -.010), (.6, .140, -.036), (1, .070, -.040)], n=6, n1=1, rows=(0, .5, 1), paint=pec, wave=(.004, .9, .1))]
+    fins = [dict(name='dorsal', root=('top', .292, .745, .010), rel=[(0, .010, .036), (.07, .026, .070), (.16, .036, .080), (.30, .040, .070), (.50, .044, .046), (.60, .046, .044), (.74, .054, .054), (.90, .066, .050), (1, .058, .018)], n=11, u1=(0, .14, .55, .85, 1), cells=C3, notch=lambda u: .24 * smooth(.62, .5, u) * (1 - .4 * u), margin=.84, rows=(0, 1), paint=dors, bend=-.03, wave=(.005, 1.4, 0)),
+            dict(name='anal', root=('bot', .575, .745, .010), rel=[(0, .020, .030), (.2, .045, .062), (.5, .062, .058), (.85, .062, .040), (1, .050, .014)], n=6, n1=2, paint=fin, bend=.03, wave=(.004, 1.0, .2)),
+            dict(name='tail', root=[(0, .795, .036), (1, .795, -.049)], tip=[(u, d, y - .004) for u, d, y in fork(1.0, .140, .945, .33)], n=10, u1=(0, .16, .5, .84, 1), rows=(0, .45, 1), paint=tail, bend=lobes(.05), wave=(.005, 1.0, .1)),
+            dict(name='pelvic', frame=(.320, -.108, 12, 26, 12, .08), root=[(0, 0, .012), (1, 0, -.012)], tip=[(0, .160, .002), (.3, .140, -.022), (.65, .096, -.038), (1, .040, -.030)], n=4, n1=1, rows=(0, .5, 1), paint=pec, wave=(.004, .8, 0)),
+            dict(name='pectoral', mask=1, frame=(.272, -.044, 28, 8, 18, .10), root=[(0, 0, .015), (1, 0, -.017)], tip=[(0, .215, .014), (.25, .205, -.010), (.6, .140, -.036), (1, .070, -.040)], n=6, n1=1, rows=(0, .5, 1), paint=pec, wave=(.004, .9, .1))]
     return dict(body=body, paint=paint, pats=pats, fins=fins, eye=(.120, .022, .0385), iris=dict(rim='#c8b4a0', out='#d8ccb0', mid='#fff4da', shade=.25, lidk=.9, **{'in': '#e8d29a'}), pupil=.64, mouth=[(0, -.003), (.022, -.012), (.046, -.022), (.066, -.032)], gill=[(.232, .078), (.258, .045), (.268, .008), (.258, -.036), (.232, -.074), (.200, -.094)], silver=.28)
 
 @species
@@ -601,11 +601,11 @@ def chromis(lod):
     def dors(u, r, k, d, y, R, mk): return put(fin(u, r, k, d, y, R, mk), mk, '#58a8e8')
     def tail(u, r, k, d, y, R, mk): c = grad(r, [(0, '#5cd2ca'), (.6, '#a2e0e4'), (1, '#d4eef4')]); return put(c, smooth(.66, 1, np.abs(2 * u - 1)), '#3fa8e0', .85)
     def pel(u, r, k, d, y, R, mk): return put(grad(r, [(0, '#a8dce0'), (1, '#dcf2f6')]), smooth(.25, 0, u), '#4fa8ee', .8)
-    fins = [dict(name='lưng', root=('top', .255, .715, .010), rel=[(0, .012, .016), (.10, .022, .032), (.35, .030, .038), (.60, .038, .044), (.76, .052, .064), (.88, .068, .066), (1, .046, .018)], n=11, u1=(0, .12, .6, .86, 1), cells=C3, notch=lambda u: .30 * smooth(.72, .6, u), margin=.84, rows=(0, 1), paint=dors, bend=-.03, wave=(.005, 1.4, 0)),
-            dict(name='hậu môn', root=('bot', .475, .715, .010), rel=[(0, .018, .020), (.3, .044, .044), (.65, .068, .058), (.88, .078, .050), (1, .050, .014)], n=6, n1=2, paint=fin, bend=.03, wave=(.004, 1.0, .2)),
-            dict(name='đuôi', root=[(0, .738, .044), (1, .738, -.044)], tip=fork(1.0, .122, .838, .33), n=11, u1=(0, .14, .5, .86, 1), rows=(0, .42, .76, 1), paint=tail, bend=lobes(.08), wave=(.005, 1.0, .1)),
-            dict(name='bụng', frame=(.300, -.112, 10, 20, 12, .08), root=[(0, 0, .010), (1, 0, -.010)], tip=[(0, .200, .000), (.25, .150, -.020), (.6, .095, -.034), (1, .040, -.026)], n=4, n1=1, rows=(0, .5, 1), paint=pel, wave=(.004, .8, 0)),
-            dict(name='ngực', mask=1, frame=(.232, -.018, 32, -6, 20, .10), root=[(0, 0, .015), (1, 0, -.016)], tip=[(0, .165, .034), (.25, .176, .006), (.55, .148, -.028), (1, .070, -.040)], n=6, n1=1, rows=(0, .5, 1), paint=fin, wave=(.004, .9, .1))]
+    fins = [dict(name='dorsal', root=('top', .255, .715, .010), rel=[(0, .012, .016), (.10, .022, .032), (.35, .030, .038), (.60, .038, .044), (.76, .052, .064), (.88, .068, .066), (1, .046, .018)], n=11, u1=(0, .12, .6, .86, 1), cells=C3, notch=lambda u: .30 * smooth(.72, .6, u), margin=.84, rows=(0, 1), paint=dors, bend=-.03, wave=(.005, 1.4, 0)),
+            dict(name='anal', root=('bot', .475, .715, .010), rel=[(0, .018, .020), (.3, .044, .044), (.65, .068, .058), (.88, .078, .050), (1, .050, .014)], n=6, n1=2, paint=fin, bend=.03, wave=(.004, 1.0, .2)),
+            dict(name='tail', root=[(0, .738, .044), (1, .738, -.044)], tip=fork(1.0, .122, .838, .33), n=11, u1=(0, .14, .5, .86, 1), rows=(0, .42, .76, 1), paint=tail, bend=lobes(.08), wave=(.005, 1.0, .1)),
+            dict(name='pelvic', frame=(.300, -.112, 10, 20, 12, .08), root=[(0, 0, .010), (1, 0, -.010)], tip=[(0, .200, .000), (.25, .150, -.020), (.6, .095, -.034), (1, .040, -.026)], n=4, n1=1, rows=(0, .5, 1), paint=pel, wave=(.004, .8, 0)),
+            dict(name='pectoral', mask=1, frame=(.232, -.018, 32, -6, 20, .10), root=[(0, 0, .015), (1, 0, -.016)], tip=[(0, .165, .034), (.25, .176, .006), (.55, .148, -.028), (1, .070, -.040)], n=6, n1=1, rows=(0, .5, 1), paint=fin, wave=(.004, .9, .1))]
     return dict(body=body, paint=paint, pats=pats, fins=fins, eye=(.084, .018, .0315), iris=dict(rim='#2a7c8c', out='#5fc0c4', mid='#d8f6ee', shade=.3, **{'in': '#f2fbf0'}), pupil=.52, mouth=[(0, -.002), (.012, -.008), (.028, -.018)], gill=[(.158, .082), (.188, .050), (.200, .008), (.188, -.038), (.156, -.078)], silver=.36, grain=.04, fills=lift_(LAT))
 
 @species
@@ -624,11 +624,11 @@ def sergeant(lod):
     def fin(u, r, k, d, y, R, mk): return grad(r, [(0, '#93a5bc'), (1, '#c3cfdc')])
     def tail(u, r, k, d, y, R, mk): c = grad(r, [(0, '#8fa3b8'), (.5, '#aebccb'), (1, '#ccd6e0')]); return put(c, smooth(.8, 1, np.abs(2 * u - 1)), '#5d7088', .7)
     pel = lambda u, r, k, d, y, R, mk: grad(r, [(0, '#8c9ab4'), (1, '#c8d2de')])
-    fins = [dict(name='lưng', root=('top', .235, .690, .010), rel=[(0, .010, .018), (.10, .020, .034), (.40, .028, .036), (.62, .040, .050), (.78, .072, .078), (.90, .088, .072), (1, .050, .018)], n=11, u1=(0, .12, .6, .84, 1), cells=C3, notch=lambda u: .28 * smooth(.70, .55, u), margin=.86, rows=(0, .5, 1), paint=dors, bend=-.03, wave=(.005, 1.4, 0)),
-            dict(name='hậu môn', root=('bot', .500, .690, .010), rel=[(0, .020, .022), (.3, .050, .056), (.62, .080, .066), (.85, .088, .050), (1, .052, .014)], n=6, n1=2, paint=fin, bend=.03, wave=(.004, 1.0, .2)),
-            dict(name='đuôi', root=[(0, .742, .056), (1, .742, -.058)], tip=fork(1.0, .100, .872, .36), n=10, u1=(0, .15, .5, .85, 1), rows=(0, .45, 1), paint=tail, bend=lobes(.06), wave=(.005, 1.0, .1)),
-            dict(name='bụng', frame=(.275, -.138, 10, 22, 12, .08), root=[(0, 0, .012), (1, 0, -.012)], tip=[(0, .190, -.002), (.25, .155, -.024), (.6, .100, -.040), (1, .042, -.030)], n=4, n1=1, rows=(0, .5, 1), paint=pel, wave=(.004, .8, 0)),
-            dict(name='ngực', mask=1, frame=(.222, -.040, 32, -8, 20, .10), root=[(0, 0, .018), (1, 0, -.020)], tip=[(0, .170, .044), (.25, .188, .010), (.55, .160, -.030), (1, .075, -.044)], n=6, n1=1, rows=(0, .5, 1), paint=pel, trans=(.75, .92), wave=(.004, .9, .1))]
+    fins = [dict(name='dorsal', root=('top', .235, .690, .010), rel=[(0, .010, .018), (.10, .020, .034), (.40, .028, .036), (.62, .040, .050), (.78, .072, .078), (.90, .088, .072), (1, .050, .018)], n=11, u1=(0, .12, .6, .84, 1), cells=C3, notch=lambda u: .28 * smooth(.70, .55, u), margin=.86, rows=(0, .5, 1), paint=dors, bend=-.03, wave=(.005, 1.4, 0)),
+            dict(name='anal', root=('bot', .500, .690, .010), rel=[(0, .020, .022), (.3, .050, .056), (.62, .080, .066), (.85, .088, .050), (1, .052, .014)], n=6, n1=2, paint=fin, bend=.03, wave=(.004, 1.0, .2)),
+            dict(name='tail', root=[(0, .742, .056), (1, .742, -.058)], tip=fork(1.0, .100, .872, .36), n=10, u1=(0, .15, .5, .85, 1), rows=(0, .45, 1), paint=tail, bend=lobes(.06), wave=(.005, 1.0, .1)),
+            dict(name='pelvic', frame=(.275, -.138, 10, 22, 12, .08), root=[(0, 0, .012), (1, 0, -.012)], tip=[(0, .190, -.002), (.25, .155, -.024), (.6, .100, -.040), (1, .042, -.030)], n=4, n1=1, rows=(0, .5, 1), paint=pel, wave=(.004, .8, 0)),
+            dict(name='pectoral', mask=1, frame=(.222, -.040, 32, -8, 20, .10), root=[(0, 0, .018), (1, 0, -.020)], tip=[(0, .170, .044), (.25, .188, .010), (.55, .160, -.030), (1, .075, -.044)], n=6, n1=1, rows=(0, .5, 1), paint=pel, trans=(.75, .92), wave=(.004, .9, .1))]
     return dict(body=body, paint=paint, pats=pats, fins=fins, eye=(.071, .013, .0275), iris=dict(rim='#3c5564', out='#6f96a4', mid='#dce8e8', shade=.3, **{'in': '#f6f4e0'}), pupil=.54, mouth=[(0, -.002), (.010, -.008), (.024, -.017)], gill=[(.158, .098), (.188, .055), (.196, .004), (.182, -.050), (.146, -.092)], silver=.26, mesh={0: (26, .040, 6), 1: (7, .6, 0)})
 
 @species
@@ -649,12 +649,12 @@ def barracuda(lod):
     def df(u, r, k, d, y, R, mk): return put(dk(u, r, k, d, y, R, mk), smooth(.75, 1, r) * smooth(.2, .0, u), '#e6eeee', .9)
     def tail(u, r, k, d, y, R, mk): c = grad(r, [(0, '#55686f'), (.35, '#2c363c'), (1, '#1a2024')]); return put(c, mk, '#566a72')
     def pec(u, r, k, d, y, R, mk): return grad(r, [(0, '#7f959c'), (1, '#a9bac0')])
-    fins = [dict(name='lưng1', root=('top', .385, .455, .006), rel=[(0, .022, .038), (.3, .030, .040), (.65, .032, .028), (1, .026, .008)], n=4, n1=1, rows=(0, 1), cells=C3, notch=.35, paint=dk, wave=(.002, 1, 0)),
-            dict(name='lưng2', root=('top', .585, .668, .008), rel=[(0, .040, .046), (.18, .062, .058), (.40, .050, .034), (.7, .038, .020), (1, .034, .007)], n=7, u1=(0, .2, 1), rows=(0, .5, 1), paint=df, bend=-.04, wave=(.003, 1, 0)),
-            dict(name='hậu môn', root=('bot', .592, .670, .008), rel=[(0, .040, .044), (.18, .062, .055), (.40, .050, .032), (.7, .038, .019), (1, .034, .007)], n=7, u1=(0, .2, 1), rows=(0, .5, 1), paint=df, bend=.04, wave=(.003, 1, .2)),
-            dict(name='đuôi', root=[(0, .812, .031), (1, .812, -.026)], tip=[(u, d, y + .001) for u, d, y in fork(1.0, .079, .898, .34)], n=11, u1=(0, .14, .5, .86, 1), rows=(0, .42, .76, 1), margin=.93, paint=tail, bend=lobes(.05), trans=(.4, .75), wave=(.004, 1, .1)),
-            dict(name='bụng', frame=(.345, -.044, 8, 14, 10, .06), root=[(0, 0, .008), (1, 0, -.008)], tip=[(0, .075, .000), (.4, .066, -.016), (1, .026, -.018)], n=4, n1=1, rows=(0, 1), paint=pec, wave=(.002, .8, 0)),
-            dict(name='ngực', mask=1, frame=(.248, -.010, 20, 8, 14, .08), root=[(0, 0, .010), (1, 0, -.011)], tip=[(0, .100, .006), (.35, .090, -.012), (.7, .058, -.024), (1, .028, -.020)], n=5, n1=1, rows=(0, .5, 1), paint=pec, wave=(.003, .9, .1))]
+    fins = [dict(name='dorsal1', root=('top', .385, .455, .006), rel=[(0, .022, .038), (.3, .030, .040), (.65, .032, .028), (1, .026, .008)], n=4, n1=1, rows=(0, 1), cells=C3, notch=.35, paint=dk, wave=(.002, 1, 0)),
+            dict(name='dorsal2', root=('top', .585, .668, .008), rel=[(0, .040, .046), (.18, .062, .058), (.40, .050, .034), (.7, .038, .020), (1, .034, .007)], n=7, u1=(0, .2, 1), rows=(0, .5, 1), paint=df, bend=-.04, wave=(.003, 1, 0)),
+            dict(name='anal', root=('bot', .592, .670, .008), rel=[(0, .040, .044), (.18, .062, .055), (.40, .050, .032), (.7, .038, .019), (1, .034, .007)], n=7, u1=(0, .2, 1), rows=(0, .5, 1), paint=df, bend=.04, wave=(.003, 1, .2)),
+            dict(name='tail', root=[(0, .812, .031), (1, .812, -.026)], tip=[(u, d, y + .001) for u, d, y in fork(1.0, .079, .898, .34)], n=11, u1=(0, .14, .5, .86, 1), rows=(0, .42, .76, 1), margin=.93, paint=tail, bend=lobes(.05), trans=(.4, .75), wave=(.004, 1, .1)),
+            dict(name='pelvic', frame=(.345, -.044, 8, 14, 10, .06), root=[(0, 0, .008), (1, 0, -.008)], tip=[(0, .075, .000), (.4, .066, -.016), (1, .026, -.018)], n=4, n1=1, rows=(0, 1), paint=pec, wave=(.002, .8, 0)),
+            dict(name='pectoral', mask=1, frame=(.248, -.010, 20, 8, 14, .08), root=[(0, 0, .010), (1, 0, -.011)], tip=[(0, .100, .006), (.35, .090, -.012), (.7, .058, -.024), (1, .028, -.020)], n=5, n1=1, rows=(0, .5, 1), paint=pec, wave=(.003, .9, .1))]
     def bump(P): return .0022 * np.exp(-((P[:, 0] - .035) / .03) ** 2) * np.exp(-((P[:, 1] + .013) / .006) ** 2)
     return dict(body=body, paint=paint, pats=pats, fins=fins, bump=bump, eye=(.1325, .0045, .0150), iris=dict(rim='#38505a', out='#b8c8c8', mid='#f0f2dc', shade=.35, **{'in': '#f2e2a0'}), pupil=.62, mouth=[(.001, -.0020), (.030, -.0040), (.060, -.0085), (.092, -.0175)], mouthw=.0022, mouthh=.0040, lip=.35, gill=[(.196, .036), (.214, .016), (.217, -.008), (.204, -.030), (.178, -.043)], gillh=.0026, gillw=.0022, silver=lambda d, y, v, R: np.where(R == 'k', .62, .62 + .22 * smooth(.95, .3, v)), rough=.24, grain=.03, mesh={0: (30, .040, 5), 1: (9, .3, 2)})
 
@@ -675,11 +675,11 @@ def batfish(lod):
     def anal(u, r, k, d, y, R, mk): c = paint(d, y, 0 * d, R); put(c, smooth(.45, .0, u), '#e8b85a', .7); put(c, (R == 'base') * smooth(.2, .7, r), '#8f8374', .55); return put(c, mk & (u > .22), '#0d0b0c')
     def tail(u, r, k, d, y, R, mk): c = grad(r, [(0, '#a89c86'), (.12, '#8a7c66'), (.3, '#d2c8a0'), (1, '#b8ae84')]); return put(c, mk, '#0c0a0b')
     pel = lambda u, r, k, d, y, R, mk: grad(r, [(0, '#f2c23a'), (.4, '#ffd914'), (1, '#ffe23a')]); pec = lambda u, r, k, d, y, R, mk: grad(r, [(0, '#4a3e36'), (.5, '#6d6252'), (1, '#b8a878')])
-    fins = [dict(name='lưng', pats=True, root=('top', .205, .812, .014), tip=R1([(0, 288, 188), (.10, 366, 130), (.22, 460, 74), (.34, 545, 24), (.44, 620, -4), (.53, 676, 14), (.62, 732, 66), (.71, 773, 134), (.80, 794, 210), (.88, 794, 282), (.95, 779, 338), (1, 764, 368)], R), n=12, u1=(0, .44, .72, 1), margin=.88, margin1=.84, rows=(0, .5, 1), paint=dors, trans=(.10, .70), th=(.0075, .0006), wave=(.005, 1.2, 0), dark=.86, cor=.25),
-            dict(name='hậu môn', pats=True, root=('bot', .345, .812, .014), tip=R1([(0, 404, 624), (.13, 480, 655), (.26, 552, 694), (.38, 620, 748), (.48, 678, 782), (.57, 730, 784), (.66, 768, 756), (.75, 787, 696), (.84, 791, 612), (.92, 782, 536), (1, 764, 480)], R), n=10, u1=(0, .48, .75, 1), margin=.86, margin1=.82, rows=(0, .5, 1), paint=anal, trans=(.10, .70), th=(.0075, .0006), wave=(.005, 1, .2), dark=.86, cor=.25),
-            dict(name='đuôi', root=[(0, .852, .084), (1, .852, -.030)], tip=[(0, 1.008, .225), (.10, 1.004, .180), (.28, .996, .098), (.5, .992, .010), (.72, .994, -.082), (.90, 1.0, -.168), (1, 1.004, -.212)], n=9, u1=(0, .5, 1), rows=(0, .45, 1), margin=.76, margin1=.76, paint=tail, bend=lambda u: .05 * (2 * u - 1), wave=(.006, 1, .1), dark=.84),
-            dict(name='bụng', frame=(.232, -.196, 8, 46, 8, .06), root=[(0, 0, .022), (1, 0, -.022)], tip=[(0, .240, .020), (.25, .218, -.004), (.6, .150, -.034), (1, .056, -.036)], n=5, n1=1, rows=(0, .5, 1), paint=pel, trans=(.5, .85), wave=(.005, .8, 0)),
-            dict(name='ngực', mask=1, frame=(.232, -.036, 34, -8, 20, .10), root=[(0, 0, .022), (1, 0, -.024)], tip=[(0, .125, .046), (.25, .150, .018), (.55, .140, -.020), (1, .070, -.046)], n=6, n1=1, rows=(0, .5, 1), paint=pec, trans=(.4, .8), wave=(.004, .9, .1))]
+    fins = [dict(name='dorsal', pats=True, root=('top', .205, .812, .014), tip=R1([(0, 288, 188), (.10, 366, 130), (.22, 460, 74), (.34, 545, 24), (.44, 620, -4), (.53, 676, 14), (.62, 732, 66), (.71, 773, 134), (.80, 794, 210), (.88, 794, 282), (.95, 779, 338), (1, 764, 368)], R), n=12, u1=(0, .44, .72, 1), margin=.88, margin1=.84, rows=(0, .5, 1), paint=dors, trans=(.10, .70), th=(.0075, .0006), wave=(.005, 1.2, 0), dark=.86, cor=.25),
+            dict(name='anal', pats=True, root=('bot', .345, .812, .014), tip=R1([(0, 404, 624), (.13, 480, 655), (.26, 552, 694), (.38, 620, 748), (.48, 678, 782), (.57, 730, 784), (.66, 768, 756), (.75, 787, 696), (.84, 791, 612), (.92, 782, 536), (1, 764, 480)], R), n=10, u1=(0, .48, .75, 1), margin=.86, margin1=.82, rows=(0, .5, 1), paint=anal, trans=(.10, .70), th=(.0075, .0006), wave=(.005, 1, .2), dark=.86, cor=.25),
+            dict(name='tail', root=[(0, .852, .084), (1, .852, -.030)], tip=[(0, 1.008, .225), (.10, 1.004, .180), (.28, .996, .098), (.5, .992, .010), (.72, .994, -.082), (.90, 1.0, -.168), (1, 1.004, -.212)], n=9, u1=(0, .5, 1), rows=(0, .45, 1), margin=.76, margin1=.76, paint=tail, bend=lambda u: .05 * (2 * u - 1), wave=(.006, 1, .1), dark=.84),
+            dict(name='pelvic', frame=(.232, -.196, 8, 46, 8, .06), root=[(0, 0, .022), (1, 0, -.022)], tip=[(0, .240, .020), (.25, .218, -.004), (.6, .150, -.034), (1, .056, -.036)], n=5, n1=1, rows=(0, .5, 1), paint=pel, trans=(.5, .85), wave=(.005, .8, 0)),
+            dict(name='pectoral', mask=1, frame=(.232, -.036, 34, -8, 20, .10), root=[(0, 0, .022), (1, 0, -.024)], tip=[(0, .125, .046), (.25, .150, .018), (.55, .140, -.020), (1, .070, -.046)], n=6, n1=1, rows=(0, .5, 1), paint=pec, trans=(.4, .8), wave=(.004, .9, .1))]
     return dict(body=body, paint=paint, pats=pats, fins=fins, eye=(.099, .055, .0235), iris=dict(rim='#2a201c', out='#3a2a20', mid='#d8a84a', shade=.25, far='#0c0908', lid='#4a382e', lidk=1.0, **{'in': '#ffd98a'}), pupil=.60, mouth=[(0, -.004), (.014, -.010), (.034, -.022)], mouthh=.005, mouthw=.003, lip=.35, gill=R((283, 352), (298, 395), (300, 445), (282, 495), (246, 535), (212, 545)), gillh=.0030, gillw=.0026, keel=1.1, silver=.36, grain=.03, mesh={0: (25, .058, 5), 1: (6, .5, 1)})
 
 @species
@@ -701,11 +701,11 @@ def angel(lod):
         c = paint(d, y, 0 * d + .6, R); b = R == 'base'; put(c, b * smooth(.30, .02, u), '#e9dca0', .9); put(c, b * smooth(.66, .82, u), '#ff9c14'); return put(c, mk, '#dff0ff') if lod == 0 else c
     def anal(u, r, k, d, y, R, mk): c = np.tile(H('#101a66'), (len(u), 1)); put(c, k, '#2f62e8', .75); return put(c, mk, '#3f8cff')
     tail = lambda u, r, k, d, y, R, mk: grad(r, [(0, '#ffb216'), (.5, '#ffa50e'), (1, '#ffc42a')]); pec = lambda u, r, k, d, y, R, mk: grad(r, [(0, '#3a4288'), (.35, '#b8bce0'), (1, '#eceaf6')]); pel = lambda u, r, k, d, y, R, mk: put(np.tile(H('#1a1c5c'), (len(u), 1)), k, '#ff9a2a', .7)
-    fins = [dict(name='lưng', pats=True, root=('top', .205, .826, .012), tip=R1([(0, 292, 230), (.09, 370, 200), (.19, 455, 181), (.31, 570, 165), (.43, 690, 160), (.54, 800, 163), (.63, 882, 173), (.71, 958, 194), (.78, 1014, 219), (.85, 1040, 252), (.92, 1040, 292), (1, 1006, 348)], R), n=9, cells=(0,), u1=(0, .45, .85, 1), margin=.93, rows=(0, 1), paint=dors, trans=(.10, .70), th=(.0075, .0006), wave=(.004, 1.2, 0), dark=.92, cor=.15),
-            dict(name='hậu môn', root=('bot', .335, .826, .012), tip=R1([(0, 432, 672), (.2, 555, 686), (.4, 690, 690), (.55, 800, 689), (.68, 902, 681), (.78, 972, 667), (.86, 1026, 636), (.92, 1050, 590), (.96, 1045, 548), (1, 1008, 497)], R), n=8, u1=(0, .55, 1), margin=.93, rows=(0, .5, 1), paint=anal, trans=(.10, .6), th=(.0075, .0006), wave=(.004, 1, .2), dark=1.0, cor=.2),
-            dict(name='đuôi', root=[(0, .842, .062), (1, .842, -.037)], tip=[(0, .962, .118), (.15, .984, .094), (.35, .998, .042), (.5, 1.0, .006), (.65, .998, -.030), (.85, .984, -.080), (1, .960, -.104)], n=9, u1=(0, .5, 1), rows=(0, .5, 1), paint=tail, bend=lambda u: .04 * (2 * u - 1), wave=(.005, 1, .1), dark=.84),
-            dict(name='bụng', frame=(.245, -.166, 6, 24, 6, .04), root=[(0, 0, .014), (1, 0, -.014)], tip=[(0, .275, .010), (.3, .200, -.012), (.7, .110, -.026), (1, .045, -.024)], n=4, n1=1, rows=(0, 1), paint=pel, trans=(.2, .6), wave=(.004, .8, 0), dark=1.0),
-            dict(name='ngực', mask=1, frame=(.268, -.052, 32, 6, 20, .10), root=[(0, 0, .020), (1, 0, -.022)], tip=[(0, .135, .032), (.25, .150, .008), (.55, .138, -.026), (1, .066, -.046)], n=6, n1=1, rows=(0, .5, 1), paint=pec, wave=(.004, .9, .1))]
+    fins = [dict(name='dorsal', pats=True, root=('top', .205, .826, .012), tip=R1([(0, 292, 230), (.09, 370, 200), (.19, 455, 181), (.31, 570, 165), (.43, 690, 160), (.54, 800, 163), (.63, 882, 173), (.71, 958, 194), (.78, 1014, 219), (.85, 1040, 252), (.92, 1040, 292), (1, 1006, 348)], R), n=9, cells=(0,), u1=(0, .45, .85, 1), margin=.93, rows=(0, 1), paint=dors, trans=(.10, .70), th=(.0075, .0006), wave=(.004, 1.2, 0), dark=.92, cor=.15),
+            dict(name='anal', root=('bot', .335, .826, .012), tip=R1([(0, 432, 672), (.2, 555, 686), (.4, 690, 690), (.55, 800, 689), (.68, 902, 681), (.78, 972, 667), (.86, 1026, 636), (.92, 1050, 590), (.96, 1045, 548), (1, 1008, 497)], R), n=8, u1=(0, .55, 1), margin=.93, rows=(0, .5, 1), paint=anal, trans=(.10, .6), th=(.0075, .0006), wave=(.004, 1, .2), dark=1.0, cor=.2),
+            dict(name='tail', root=[(0, .842, .062), (1, .842, -.037)], tip=[(0, .962, .118), (.15, .984, .094), (.35, .998, .042), (.5, 1.0, .006), (.65, .998, -.030), (.85, .984, -.080), (1, .960, -.104)], n=9, u1=(0, .5, 1), rows=(0, .5, 1), paint=tail, bend=lambda u: .04 * (2 * u - 1), wave=(.005, 1, .1), dark=.84),
+            dict(name='pelvic', frame=(.245, -.166, 6, 24, 6, .04), root=[(0, 0, .014), (1, 0, -.014)], tip=[(0, .275, .010), (.3, .200, -.012), (.7, .110, -.026), (1, .045, -.024)], n=4, n1=1, rows=(0, 1), paint=pel, trans=(.2, .6), wave=(.004, .8, 0), dark=1.0),
+            dict(name='pectoral', mask=1, frame=(.268, -.052, 32, 6, 20, .10), root=[(0, 0, .020), (1, 0, -.022)], tip=[(0, .135, .032), (.25, .150, .008), (.55, .138, -.026), (1, .066, -.046)], n=6, n1=1, rows=(0, .5, 1), paint=pec, wave=(.004, .9, .1))]
     return dict(body=body, paint=paint, pats=pats, fins=fins, eye=(.1245, .0445, .0185), iris=dict(rim='#2f7cff', out='#b5611c', mid='#e09030', far='#05050a', lid='#07070f', **{'in': '#ffc25a'}), pupil=.58, mouth=[(0, -.003), (.014, -.009), (.034, -.020)], mouthh=.006, mouthw=.003, lip=.45, gill=R((262, 372), (268, 410), (268, 455), (258, 500), (236, 545)), gillh=.0018, gillw=.0005, gilld=.85, keel=1.0, silver=.20, grain=.02, mesh={0: (25, .075, 3), 1: (6, .6, -1)})
 
 @species
@@ -727,11 +727,11 @@ def trigger(lod):
     def soft(u, r, k, d, y, R, mk): c = grad(r, [(0, '#8f98a4'), (.4, '#b4bcc6'), (1, '#dfe5ea')]); return put(c, mk == 0, '#ffc81e') if lod == 0 else c
     def tail(u, r, k, d, y, R, mk): return np.array([H('#0f0c0c'), H('#b4d2e4'), H('#0f0c0c'), H('#d8ecf6')])[np.asarray(mk, int)]
     blk = lambda u, r, k, d, y, R, mk: np.tile(H('#14100e'), (len(u), 1)); pec = lambda u, r, k, d, y, R, mk: grad(r, [(0, '#d8b428'), (.35, '#c8ccd2'), (1, '#e8ecf0')])
-    fins = [dict(name='lưng1', root=('top', .335, .515, .006), rel=[(0, .070, .060), (.25, .072, .050), (.6, .055, .030), (1, .030, .007)], n=3, n1=1, rows=(0, 1), cells=C3, notch=.30, paint=blk, trans=(.05, .2), wave=(.001, 1, 0), th=(.006, .0008)),
-            dict(name='lưng2', root=('top', .598, .812, .008), tip=R1([(0, 736, 222), (.13, 764, 186), (.30, 806, 166), (.48, 850, 180), (.64, 888, 230), (.80, 926, 296), (.92, 956, 344), (1, 968, 372)], R), n=9, u1=(0, .4, 1), cuts=(.10,), rows=(0, 1), paint=soft, wave=(.005, 1.6, 0)),
-            dict(name='hậu môn', root=('bot', .628, .806, .008), tip=R1([(0, 762, 650), (.16, 786, 684), (.36, 830, 696), (.56, 876, 664), (.74, 912, 606), (.90, 944, 540), (1, 960, 500)], R), n=8, u1=(0, .5, 1), cuts=(.10,), rows=(0, 1), paint=soft, wave=(.005, 1.6, .2)),
-            dict(name='đuôi', root=[(0, .834, .050), (1, .834, -.023)], tip=[(0, .955, .136), (.14, .982, .098), (.34, .998, .042), (.5, 1.0, .008), (.66, .998, -.026), (.86, .980, -.084), (1, .948, -.122)], n=8, u1=(0, 1), cuts=(.32, .74, .95), cuts1=(.32, .74), rows=(0, 1), paint=tail, bend=lambda u: .06 * (2 * u - 1), trans=(.15, .5), wave=(.005, 1, .1), dark=.88),
-            dict(name='ngực', mask=1, frame=(.292, -.058, 34, -4, 20, .10), root=[(0, 0, .018), (1, 0, -.020)], tip=[(0, .070, .044), (.25, .098, .022), (.55, .098, -.012), (1, .054, -.038)], n=5, n1=1, rows=(0, .5, 1), paint=pec, wave=(.004, .9, .1))]
+    fins = [dict(name='dorsal1', root=('top', .335, .515, .006), rel=[(0, .070, .060), (.25, .072, .050), (.6, .055, .030), (1, .030, .007)], n=3, n1=1, rows=(0, 1), cells=C3, notch=.30, paint=blk, trans=(.05, .2), wave=(.001, 1, 0), th=(.006, .0008)),
+            dict(name='dorsal2', root=('top', .598, .812, .008), tip=R1([(0, 736, 222), (.13, 764, 186), (.30, 806, 166), (.48, 850, 180), (.64, 888, 230), (.80, 926, 296), (.92, 956, 344), (1, 968, 372)], R), n=9, u1=(0, .4, 1), cuts=(.10,), rows=(0, 1), paint=soft, wave=(.005, 1.6, 0)),
+            dict(name='anal', root=('bot', .628, .806, .008), tip=R1([(0, 762, 650), (.16, 786, 684), (.36, 830, 696), (.56, 876, 664), (.74, 912, 606), (.90, 944, 540), (1, 960, 500)], R), n=8, u1=(0, .5, 1), cuts=(.10,), rows=(0, 1), paint=soft, wave=(.005, 1.6, .2)),
+            dict(name='tail', root=[(0, .834, .050), (1, .834, -.023)], tip=[(0, .955, .136), (.14, .982, .098), (.34, .998, .042), (.5, 1.0, .008), (.66, .998, -.026), (.86, .980, -.084), (1, .948, -.122)], n=8, u1=(0, 1), cuts=(.32, .74, .95), cuts1=(.32, .74), rows=(0, 1), paint=tail, bend=lambda u: .06 * (2 * u - 1), trans=(.15, .5), wave=(.005, 1, .1), dark=.88),
+            dict(name='pectoral', mask=1, frame=(.292, -.058, 34, -4, 20, .10), root=[(0, 0, .018), (1, 0, -.020)], tip=[(0, .070, .044), (.25, .098, .022), (.55, .098, -.012), (1, .054, -.038)], n=5, n1=1, rows=(0, .5, 1), paint=pec, wave=(.004, .9, .1))]
     return dict(body=body, paint=paint, pats=pats, fins=fins, eye=(.2445, .0905, .0235), iris=dict(rim='#3a2c22', out='#5a4632', mid='#a8854a', far='#6a6a6c', lid='#1c1614', lidk=1.0, **{'in': '#e8d8a0'}), pupil=.60, mouth=[(0, -.001), (.012, -.003), (.024, -.009)], mouthh=.007, mouthw=.0034, lip=.5, gill=R((318, 432), (322, 450), (322, 468), (316, 486), (310, 498)), gillh=.0018, gillw=.0016, silver=.16, orbit=.16, grain=.04, mesh={0: (26, .070, 3), 1: (7, .6, 0)})
 
 @species
@@ -746,10 +746,10 @@ def boxfish(lod):
         P = [dot('k', R((x, yy))[0], (a * r1, b * r1), 8 if a > 20 else 6, rot=.3 * i) for i, (x, yy, a, b) in enumerate(S)]
         return P + [rawdot('k', body, d, a, r, 7, .2) for d, a, r in ((.175, 72, .013), (.245, 60, .016), (.335, 74, .018), (.420, 60, .018), (.515, 73, .018), (.600, 58, .015), (.160, -66, .014), (.270, -70, .018), (.385, -60, .020), (.500, -72, .020), (.610, -60, .016))]
     def fan(u, r, k, d, y, R, mk): c = grad(r, [(0, '#ffd81a'), (.4, '#ffe660'), (1, '#fff3a8')]); return put(c, k, '#ffb800', .75)
-    fins = [dict(name='lưng', root=('top', .618, .712, .010), tip=R1([(0, 744, 190), (.18, 768, 158), (.40, 822, 146), (.62, 880, 168), (.82, 930, 216), (1, 944, 276)], R), n=7, n1=2, rows=(0, .5, 1), paint=fan, wave=(.006, .9, 0)),
-            dict(name='hậu môn', root=('bot', .622, .715, .010), tip=R1([(0, 742, 654), (.2, 768, 692), (.45, 818, 704), (.68, 868, 676), (.86, 904, 622), (1, 916, 566)], R), n=6, n1=2, rows=(0, .5, 1), paint=fan, wave=(.006, .9, .2)),
-            dict(name='đuôi', root=[(0, .826, .060), (1, .826, -.025)], tip=[(0, .935, .126), (.18, .975, .094), (.36, .995, .052), (.5, 1.0, .018), (.64, .995, -.018), (.82, .975, -.060), (1, .935, -.092)], n=9, u1=(0, .33, .67, 1), rows=(0, .5, 1), paint=fan, wave=(.006, 1, .1)),
-            dict(name='ngực', mask=1, frame=(.252, -.024, 34, -14, 14, .10), root=[(0, 0, .026), (1, 0, -.028)], tip=[(0, .098, .076), (.25, .132, .044), (.55, .136, -.006), (.8, .110, -.046), (1, .074, -.062)], n=7, n1=1, rows=(0, .5, 1), paint=fan, wave=(.005, .9, .1))]
+    fins = [dict(name='dorsal', root=('top', .618, .712, .010), tip=R1([(0, 744, 190), (.18, 768, 158), (.40, 822, 146), (.62, 880, 168), (.82, 930, 216), (1, 944, 276)], R), n=7, n1=2, rows=(0, .5, 1), paint=fan, wave=(.006, .9, 0)),
+            dict(name='anal', root=('bot', .622, .715, .010), tip=R1([(0, 742, 654), (.2, 768, 692), (.45, 818, 704), (.68, 868, 676), (.86, 904, 622), (1, 916, 566)], R), n=6, n1=2, rows=(0, .5, 1), paint=fan, wave=(.006, .9, .2)),
+            dict(name='tail', root=[(0, .826, .060), (1, .826, -.025)], tip=[(0, .935, .126), (.18, .975, .094), (.36, .995, .052), (.5, 1.0, .018), (.64, .995, -.018), (.82, .975, -.060), (1, .935, -.092)], n=9, u1=(0, .33, .67, 1), rows=(0, .5, 1), paint=fan, wave=(.006, 1, .1)),
+            dict(name='pectoral', mask=1, frame=(.252, -.024, 34, -14, 14, .10), root=[(0, 0, .026), (1, 0, -.028)], tip=[(0, .098, .076), (.25, .132, .044), (.55, .136, -.006), (.8, .110, -.046), (1, .074, -.062)], n=7, n1=1, rows=(0, .5, 1), paint=fan, wave=(.005, .9, .1))]
     def bump(P): return .008 * np.exp(-((P[:, 0] - .012) / .018) ** 2)
     return dict(body=body, paint=paint, pats=pats, fins=fins, bump=bump, eye=(.2165, .1560, .0330), iris=dict(rim='#d89a10', out='#ffc81a', mid='#ffe15a', far='#0a0a10', shade=.2, **{'in': '#fff0a0'}), pupil=.60, mouth=[(-.002, -.010), (.010, -.012), (.022, -.015)], mouthh=.006, mouthw=.004, lip=.3, gill=[(.206, .036), (.214, .014), (.216, -.012), (.211, -.034)], gillh=.003, gillw=.0020, gilld=.8, orbit=.10, dome=.30, keel=.0, silver=.10, grain=.03, rowsph=[-68, -45, -22, 8, 45, 68], mesh={0: (24, .07, 5), 1: (8, .6, 1)})
 
@@ -774,11 +774,11 @@ def napoleon(lod):
     def fin(u, r, k, d, y, R, mk): c = grad(r, [(0, '#2f9488'), (.6, '#3fa89c'), (1, '#6cc8b8')]); put(c, k, '#1c5f66', .6); return put(c, mk, '#8fe4e8')
     def tail(u, r, k, d, y, R, mk): c = grad(r, [(0, '#3aa294'), (1, '#1f6a70')]); put(c, k, '#164e58', .5); return put(c, mk, '#f2f03a')
     pal = lambda u, r, k, d, y, R, mk: grad(r, [(0, '#7cc8ac'), (1, '#d8ecc8')])
-    fins = [dict(name='lưng', root=('top', .275, .825, .012), rel=[(0, .010, .014), (.12, .022, .030), (.45, .030, .036), (.68, .044, .050), (.86, .072, .062), (.95, .078, .050), (1, .058, .020)], n=10, u1=(0, .12, .6, .88, 1), margin=.88, rows=(0, 1), paint=fin, bend=-.03, wave=(.005, 1.4, 0), dark=1.0),
-            dict(name='hậu môn', root=('bot', .575, .825, .012), rel=[(0, .020, .026), (.3, .042, .050), (.7, .072, .064), (.92, .080, .050), (1, .056, .018)], n=7, n1=2, margin=.88, rows=(0, 1), paint=fin, bend=.03, wave=(.005, 1.1, .2), dark=1.0),
-            dict(name='đuôi', root=[(0, .850, .085), (1, .850, -.066)], tip=[(0, .950, .112), (.15, .980, .084), (.33, .996, .046), (.5, 1.0, .009), (.67, .996, -.028), (.85, .980, -.066), (1, .950, -.094)], n=8, u1=(0, .33, .67, 1), margin=.80, margin1=.80, rows=(0, 1), paint=tail, bend=lambda u: .03 * (2 * u - 1), wave=(.005, 1, .1), dark=1.0),
-            dict(name='bụng', frame=(.440, -.150, 10, 14, 12, .08), root=[(0, 0, .014), (1, 0, -.014)], tip=[(0, .160, .002), (.3, .140, -.022), (.65, .096, -.036), (1, .044, -.030)], n=4, n1=1, rows=(0, 1), paint=pal, wave=(.004, .8, 0)),
-            dict(name='ngực', mask=1, frame=(.365, -.030, 34, -14, 22, .10), root=[(0, 0, .024), (1, 0, -.026)], tip=[(0, .170, .052), (.25, .190, .016), (.55, .165, -.030), (1, .080, -.056)], n=5, n1=1, rows=(0, .5, 1), paint=pal, wave=(.005, .9, .1))]
+    fins = [dict(name='dorsal', root=('top', .275, .825, .012), rel=[(0, .010, .014), (.12, .022, .030), (.45, .030, .036), (.68, .044, .050), (.86, .072, .062), (.95, .078, .050), (1, .058, .020)], n=10, u1=(0, .12, .6, .88, 1), margin=.88, rows=(0, 1), paint=fin, bend=-.03, wave=(.005, 1.4, 0), dark=1.0),
+            dict(name='anal', root=('bot', .575, .825, .012), rel=[(0, .020, .026), (.3, .042, .050), (.7, .072, .064), (.92, .080, .050), (1, .056, .018)], n=7, n1=2, margin=.88, rows=(0, 1), paint=fin, bend=.03, wave=(.005, 1.1, .2), dark=1.0),
+            dict(name='tail', root=[(0, .850, .085), (1, .850, -.066)], tip=[(0, .950, .112), (.15, .980, .084), (.33, .996, .046), (.5, 1.0, .009), (.67, .996, -.028), (.85, .980, -.066), (1, .950, -.094)], n=8, u1=(0, .33, .67, 1), margin=.80, margin1=.80, rows=(0, 1), paint=tail, bend=lambda u: .03 * (2 * u - 1), wave=(.005, 1, .1), dark=1.0),
+            dict(name='pelvic', frame=(.440, -.150, 10, 14, 12, .08), root=[(0, 0, .014), (1, 0, -.014)], tip=[(0, .160, .002), (.3, .140, -.022), (.65, .096, -.036), (1, .044, -.030)], n=4, n1=1, rows=(0, 1), paint=pal, wave=(.004, .8, 0)),
+            dict(name='pectoral', mask=1, frame=(.365, -.030, 34, -14, 22, .10), root=[(0, 0, .024), (1, 0, -.026)], tip=[(0, .170, .052), (.25, .190, .016), (.55, .165, -.030), (1, .080, -.056)], n=5, n1=1, rows=(0, .5, 1), paint=pal, wave=(.005, .9, .1))]
     ML = np.array(U((-.004, -.018), (.030, -.030), (.062, -.045), (.092, -.060))); mc = curve(ML, 40)
     def bump(P): D, i, t, _ = segdist(P, mc[:-1], mc[1:]); a = (i + t) / 39; return (.0150 * np.exp(-((D - .017) / .011) ** 2) - .0040 * np.exp(-((D - .040) / .008) ** 2)) * smooth(1.0, .72, a) * (.45 + .55 * smooth(.0, .028, P[:, 0]))
     LZ = np.array(U((-.03, .030), (.012, .022), (.036, .012), (.066, -.006), (.094, -.024), (.112, -.046), (.112, -.066), (.098, -.084), (.070, -.086), (.040, -.076), (.016, -.062), (-.03, -.060)))
@@ -802,11 +802,11 @@ def lionfish(lod):
         if lod: return grad(r, [(0, '#986654'), (1, '#c8a898')])
         c = np.tile(H('#8a6352'), (len(u), 1)); m = np.asarray(mk, int) % 2 == 1; put(c, k & ~m, '#fff4ea'); return put(c, k & m, '#4a1a10')
     def pel(u, r, k, d, y, R, mk): c = grad(r, [(0, '#8a3a22'), (.5, '#5a2214'), (1, '#6e3424')]); return put(c, k & (np.asarray(mk, int) % 2 == 1), '#f2dccc', .8) if lod == 0 else c
-    fins = [dict(name='lưng mềm', root=('top', .528, .712, .010), tip=[(0, .592, .245), (.2, .648, .282), (.4, .708, .302), (.58, .752, .282), (.76, .776, .232), (.9, .772, .176), (1, .742, .120)], n=5, u1=(0, .4, .8, 1), cuts=(.28, .46, .64, .82), rows=(0, 1), paint=ray, trans=(.6, .92), wave=(.006, 1.2, 0), dark=1.0, cor=.2),
-            dict(name='hậu môn', root=('bot', .508, .700, .010), tip=[(0, .528, -.150), (.2, .572, -.214), (.42, .626, -.246), (.62, .682, -.234), (.8, .722, -.186), (.92, .732, -.130), (1, .722, -.082)], n=4, u1=(0, .45, 1), cuts=(.30, .52, .76), rows=(0, 1), paint=ray, trans=(.6, .92), wave=(.006, 1.0, .2), dark=1.0, cor=.2),
-            dict(name='đuôi', root=[(0, .736, .070), (1, .736, -.034)], tip=[(0, .918, .158), (.14, .962, .128), (.32, .992, .076), (.5, 1.0, .018), (.68, .992, -.040), (.86, .962, -.092), (1, .918, -.122)], n=6, u1=(0, .33, .67, 1), cuts=(.22, .40, .58, .78), rows=(0, 1), paint=ray, trans=(.6, .92), wave=(.006, 1, .1), dark=1.0, cor=.2),
-            dict(name='bụng', frame=(.268, -.092, 16, 44, 10, .06), root=[(0, 0, .016), (1, 0, -.016)], tip=[(0, .240, .034), (.25, .262, .008), (.55, .226, -.040), (.8, .150, -.062), (1, .070, -.050)], n=3, n1=1, cuts=(.62,), rows=(0, 1), paint=pel, trans=(.4, .7), wave=(.006, .8, 0), dark=1.0)]
-    B0 = [(.168, -.020, .105, -.2), (.194, .008, .150, .4), (.224, .046, .190, -.6), (.257, .078, .222, .7), (.292, .108, .240, -.8), (.327, .132, .248, .9), (.362, .150, .244, -.9), (.397, .160, .230, .8), (.432, .164, .208, -.7), (.466, .160, .178, .6), (.498, .146, .142, -.5)]  # d chân tua, lùi về sau, chiều cao, độ nghiêng sang bên
+    fins = [dict(name='soft dorsal', root=('top', .528, .712, .010), tip=[(0, .592, .245), (.2, .648, .282), (.4, .708, .302), (.58, .752, .282), (.76, .776, .232), (.9, .772, .176), (1, .742, .120)], n=5, u1=(0, .4, .8, 1), cuts=(.28, .46, .64, .82), rows=(0, 1), paint=ray, trans=(.6, .92), wave=(.006, 1.2, 0), dark=1.0, cor=.2),
+            dict(name='anal', root=('bot', .508, .700, .010), tip=[(0, .528, -.150), (.2, .572, -.214), (.42, .626, -.246), (.62, .682, -.234), (.8, .722, -.186), (.92, .732, -.130), (1, .722, -.082)], n=4, u1=(0, .45, 1), cuts=(.30, .52, .76), rows=(0, 1), paint=ray, trans=(.6, .92), wave=(.006, 1.0, .2), dark=1.0, cor=.2),
+            dict(name='tail', root=[(0, .736, .070), (1, .736, -.034)], tip=[(0, .918, .158), (.14, .962, .128), (.32, .992, .076), (.5, 1.0, .018), (.68, .992, -.040), (.86, .962, -.092), (1, .918, -.122)], n=6, u1=(0, .33, .67, 1), cuts=(.22, .40, .58, .78), rows=(0, 1), paint=ray, trans=(.6, .92), wave=(.006, 1, .1), dark=1.0, cor=.2),
+            dict(name='pelvic', frame=(.268, -.092, 16, 44, 10, .06), root=[(0, 0, .016), (1, 0, -.016)], tip=[(0, .240, .034), (.25, .262, .008), (.55, .226, -.040), (.8, .150, -.062), (1, .070, -.050)], n=3, n1=1, cuts=(.62,), rows=(0, 1), paint=pel, trans=(.4, .7), wave=(.006, .8, 0), dark=1.0)]
+    B0 = [(.168, -.020, .105, -.2), (.194, .008, .150, .4), (.224, .046, .190, -.6), (.257, .078, .222, .7), (.292, .108, .240, -.8), (.327, .132, .248, .9), (.362, .150, .244, -.9), (.397, .160, .230, .8), (.432, .164, .208, -.7), (.466, .160, .178, .6), (.498, .146, .142, -.5)]  # d of the ray's base, how far back, height, sideways tilt
     def extra(acc, sp, l):
         b = sp['body']; un = lambda a: a / np.linalg.norm(a)
         for i, (d, bk, h, lean) in enumerate(B0):
@@ -814,24 +814,24 @@ def lionfish(lod):
             y0 = float(b.prof(d)[0]) - .012; t = np.array([0, 1.0]) if l else np.array([0, .16, .33, .50, .67, .84, 1.0]) if 0 < i < 10 else np.array([0, .22, .46, .72, 1.0]); X = lean * .055 * t ** 1.5; D = d + bk * (.55 * t + .45 * t ** 2); Y = y0 + (h + .012) * (t + .10 * t * (1 - t)); P = np.stack([X, Y, .5 - D], -1); s = un(np.array([0, -bk - .02, -h])); m = np.sign(lean) * np.clip(t, 0, 1) ** 1.5 * (.78 + .22 * abs(lean))
             if l: blade(acc.add, P, s, .003, [.010, .012], .0015, ['#c79a88' if i % 2 else '#8f4430'], m, prism=False)
             else: blade(acc.add, P, s, np.interp(t, [0, 1], [.0045, .0030]), np.interp(t, [0, .16, .5, .84, 1], [.013, .010, .013, .017, .006]), np.interp(t, [0, 1], [.0048, .0022]), [BR, WH] if i % 2 else [BR, WH, '#8a3820'], m)
-        # vây ngực: chín tia xoè quạt, nửa trong có màng, nửa ngoài tua rời
+        # pectoral fins: nine rays spread like a fan, with membrane in the inner half, separate in the outer half
         nr = 8 if l == 0 else 5; f = np.linspace(0, 1, nr); O, _ = b.at(.205 + .030 * np.sin(f * np.pi), .058 - .140 * f); O[:, 0] -= .006; fi = np.radians(28 - 106 * f); al = np.radians(np.interp(f, [0, .5, 1], [50, 58, 52])); L = np.interp(f, [0, .15, .4, .7, 1], [.44, .47, .42, .32, .20])
         dr = np.stack([np.cos(fi) * np.sin(al), np.sin(fi) * np.sin(al), -np.cos(al)], -1); tg = np.gradient(dr, axis=0); tg = np.array([un(a - q * (a @ q)) for a, q in zip(tg, dr)]); rs = np.array([0, .22, .42, .62, .82, 1.0]) if l == 0 else np.array([0, .5, 1.0])
         C = O[:, None] + L[:, None, None] * (dr[:, None] * rs[None, :, None] + np.array([0, -.05, -.16]) * (rs ** 2)[None, :, None]); w = np.interp(rs, [0, .22, .5, .8, 1], [.0065, .0085, .0125, .0145, .0040]); mz = rs ** 1.4 * .95
         if l == 0:
-            for i in range(nr): blade(acc.both, C[i], tg[i], w, w, .0022, [WH, BR, WH, BR, WH] if i % 2 else [BR, WH, BR, WH, BR], mz, tag='ngực', prism=False)
-            for i in range(nr - 1):  # màng nối tới 62% tia, mép ngoài lõm vào
+            for i in range(nr): blade(acc.both, C[i], tg[i], w, w, .0022, [WH, BR, WH, BR, WH] if i % 2 else [BR, WH, BR, WH, BR], mz, tag='pectoral', prism=False)
+            for i in range(nr - 1):  # the membrane reaches 62% of the rays, its outer edge curving in
                 a, c = C[i, [0, 2, 3]], C[i + 1, [0, 2, 3]]; n = np.cross(C[i, 2] - C[i, 0], tg[i]); n = un(n) * (1 if n[2] > 0 else -1); e = (a[2] + c[2]) / 2 * .62 + (a[1] + c[1]) / 2 * .38; V = np.array([a[0], a[1], a[2], e, c[2], c[1], c[0]]); cl = np.array([H('#5a1a0c'), H('#94533c'), H('#c99a84'), H('#c99a84'), H('#c99a84'), H('#94533c'), H('#5a1a0c')]); q = np.array([0, .42, .62, .55, .62, .42, 0]) ** 1.4 * .95
-                for sg in (1, -1): acc.both(V + n * sg * .0008, np.tile(n * sg, (7, 1)), cl, np.stack([np.full(7, .5), np.full(7, .85), q, np.zeros(7)], -1), [(0, 1, 5), (0, 5, 6), (1, 2, 3), (1, 3, 5), (3, 4, 5)], 'ngực')
+                for sg in (1, -1): acc.both(V + n * sg * .0008, np.tile(n * sg, (7, 1)), cl, np.stack([np.full(7, .5), np.full(7, .85), q, np.zeros(7)], -1), [(0, 1, 5), (0, 5, 6), (1, 2, 3), (1, 3, 5), (3, 4, 5)], 'pectoral')
         else:
             for i in range(nr):
                 n = un(np.cross(C[i, 1] - C[i, 0], tg[i])); g = (L[i] * .5) * .30; V = np.array([C[i, 0], C[i, 1] - tg[i] * g, C[i, 2], C[i, 1] + tg[i] * g])
-                for sg in (1, -1): acc.both(V + n * sg * .0008, np.tile(n * sg, (4, 1)), H('#dcc2b2' if i % 2 else '#9c5c48'), np.stack([np.full(4, .5), np.full(4, .8), np.array([0, .4, .95, .4]), np.zeros(4)], -1), [(0, 1, 2), (0, 2, 3)], 'ngực')
-        if l == 0:  # tua trên mắt, râu quanh miệng
-            E, n = b.at(.096, .126); blade(acc.both, E[0] + np.array([[0, -.004, 0], [.012, .026, -.004], [.018, .054, -.012], [.020, .074, -.024]]), np.array([0, 0, -1.0]), .003, [.004, .006, .010, .004], .0014, [BR, WH, BR], 0, tag='râu', prism=False)
+                for sg in (1, -1): acc.both(V + n * sg * .0008, np.tile(n * sg, (4, 1)), H('#dcc2b2' if i % 2 else '#9c5c48'), np.stack([np.full(4, .5), np.full(4, .8), np.array([0, .4, .95, .4]), np.zeros(4)], -1), [(0, 1, 2), (0, 2, 3)], 'pectoral')
+        if l == 0:  # tentacles above the eyes, barbels around the mouth
+            E, n = b.at(.096, .126); blade(acc.both, E[0] + np.array([[0, -.004, 0], [.012, .026, -.004], [.018, .054, -.012], [.020, .074, -.024]]), np.array([0, 0, -1.0]), .003, [.004, .006, .010, .004], .0014, [BR, WH, BR], 0, tag='barbels', prism=False)
     return dict(body=body, paint=paint, pats=pats, fins=fins, extra=extra, eye=(.0935, .1020, .0235), iris=dict(rim='#4a180e', out='#9c5a40', mid='#e2c4b0', shade=.2, far='#120a08', lid='#8a3a24', **{'in': '#8a4a34'}), pupil=.60, neye=10, orbit=.26, lift=.16, mouth=[(0, .004), (.022, .000), (.046, -.010), (.066, -.022)], mouthh=.005, mouthw=.0034, lip=.35, gill=[(.168, .062), (.200, .034), (.208, -.008), (.194, -.048), (.164, -.072)], gillh=.0030, gillw=.0020, silver=.14, grain=.06, mesh={0: (22, .080, 2), 1: (8, .6, 1)})
 
-# ---------------------------------------------------------------- ảnh thử
+# ---------------------------------------------------------------- test pictures
 def sheet(path, obs, cols, yaw=0, el=0, size=(1400, 900), cell=(1.12, 0.62), fov=16, roll=0):
     cp = []
     for i, o in enumerate(obs):
@@ -844,12 +844,12 @@ if __name__ == '__main__':
     a = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []; kv = dict(x.split('=', 1) for x in a if '=' in x); fl = [x for x in a if '=' not in x]; names = [n for x in fl for n in x.split(',') if n in SPECIES] or list(SPECIES)
     reset(); lods = [int(c) for c in kv.get('lod', '01')]; O = {(n, l): build(n, l) for n in names for l in lods}
     if 'export' in kv: export(kv['export'], list(O.values()))
-    if 'export' in fl: assert len(O) == 2 * len(SPECIES), 'xuất vào game thì phải đủ mọi loài, cả hai mức'; export(os.path.join(MODELS, 'fish.glb'), list(O.values()))
+    if 'export' in fl: assert len(O) == 2 * len(SPECIES), 'exporting into the game needs every species at both levels'; export(os.path.join(MODELS, 'fish.glb'), list(O.values()))
     c = int(kv.get('cols', 2)); cell = tuple(float(x) for x in kv.get('cell', '1.12,.62').split(','))
     if 'side' in kv: sheet(kv['side'], [O[n, lods[0]] for n in names], c, 0, float(kv.get('el', 0)), cell=cell)
     if 'q' in kv: sheet(kv['q'], [O[n, lods[0]] for n in names], c, float(kv.get('yaw', 42)), float(kv.get('el', 12)), cell=cell)
-    if 'one' in kv: [preview(f"{kv['one']}{n}.png", [O[n, lods[0]]], views=(('ngang', 90, 0), ('chéo', float(kv.get('yaw1', 38)), 14), ('trước', 0, 4), ('trên', 90, 89.5)), size=(1400, 900), dist=float(kv['dist']) if 'dist' in kv else None) for n in names]
-    if 'head' in kv: [preview(f"{kv['head']}{n}.png", [O[n, lods[0]]], views=(('ngang', 90, 0), ('chéo', 42, 10)), size=(1400, 700), dist=float(kv.get('hd', 1.05)), target=(0, float(kv.get('hy', 0)), float(kv.get('hz', .27)))) for n in names]
+    if 'one' in kv: [preview(f"{kv['one']}{n}.png", [O[n, lods[0]]], views=(('side', 90, 0), ('angled', float(kv.get('yaw1', 38)), 14), ('front', 0, 4), ('top', 90, 89.5)), size=(1400, 900), dist=float(kv['dist']) if 'dist' in kv else None) for n in names]
+    if 'head' in kv: [preview(f"{kv['head']}{n}.png", [O[n, lods[0]]], views=(('side', 90, 0), ('angled', 42, 10)), size=(1400, 700), dist=float(kv.get('hd', 1.05)), target=(0, float(kv.get('hy', 0)), float(kv.get('hz', .27)))) for n in names]
     if 'front' in kv: sheet(kv['front'], [O[n, lods[0]] for n in names], int(kv.get('fcols', c)), 90, float(kv.get('fel', 4)), cell=tuple(float(x) for x in kv.get('fcell', '.62,.62').split(',')))
     if 'top' in kv: sheet(kv['top'], [O[n, lods[0]] for n in names], c, 0, 0, cell=tuple(float(x) for x in kv.get('tcell', '1.12,.40').split(',')), roll=90)
     if 'far' in kv: sheet(kv['far'], [O[n, 1] for n in names], c, float(kv.get('yaw', 0)), float(kv.get('el', 0)), cell=cell)

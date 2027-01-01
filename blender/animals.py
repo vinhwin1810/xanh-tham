@@ -1,23 +1,23 @@
-"""Đồ nghề chung cho các con thú lớn (whale, turtle, manta, shark, dolphin, ray, moray). Mỗi con một file, chạy:
-  Blender --background --factory-startup --python blender/whale.py -- [xem|xuat] [tên góc...]
-Cách nặn: thân là lưới VÒNG x CỘT (cột bám theo đường miệng, nếp gấp), khoét lỗ trên thân rồi kéo vây ra từ mép lỗ (liền da, có bo gốc),
-mắt / u / hà / sẹo là "miếng đắp" chiếu lên mặt thân, pháp tuyến viền lấy của thân nên không lộ mối.
-Toạ độ: hệ game (+Y lên, +Z mũi). d = khoảng cách tính từ mũi về đuôi."""
+"""Shared tools for the large animals (whale, turtle, manta, shark, dolphin, ray, moray). One file per animal, run:
+  Blender --background --factory-startup --python blender/whale.py -- [view|export] [view names...]
+How they are sculpted: the body is a grid of RINGS x COLUMNS (columns follow the line of the mouth and the folds); holes are cut in the body and the fins are pulled out from the rim of each hole (one skin, rounded roots);
+eyes / bumps / barnacles / scars are "patches" projected onto the body, and the normals at their edge are taken from the body so that no seam shows.
+Coordinates: the game's (+Y up, +Z nose). d = distance from the nose towards the tail."""
 import sys, os, json
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lib import *
 
-SHOT = '/private/tmp/claude-501/s/746520621220/scratchpad'
+SHOT = DRAFT
 ARGS = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
 
-# ---------- số học ----------
+# ---------- maths ----------
 def unit(v): v = np.asarray(v, float); return v / (np.linalg.norm(v, axis=-1, keepdims=True) + 1e-12)
 def dot(a, b): return (np.asarray(a) * np.asarray(b)).sum(-1, keepdims=True)
 def lerp(a, b, t): return a + (b - a) * t
-def bump(x): x = np.clip(np.abs(np.asarray(x, float)), 0, 1); return (1 - x * x) ** 2          # u tròn, 1 ở giữa, 0 ở |x|=1
+def bump(x): x = np.clip(np.abs(np.asarray(x, float)), 0, 1); return (1 - x * x) ** 2          # a round bump, 1 in the middle, 0 at |x|=1
 
 def spline(xs, ys, warp=None):
-    """Đường cong bậc 3 trơn (C2) qua các điểm mốc. warp=np.sqrt cho đường bao ở mũi tù."""
+    """A smooth cubic curve (C2) through the given points. warp=np.sqrt for the outline of a blunt nose."""
     w = warp or (lambda v: v); X = w(np.asarray(xs, float)); Y = np.asarray(ys, float); n = len(X); h = np.diff(X); A = np.eye(n); r = np.zeros(n)
     for i in range(1, n - 1): A[i, i - 1] = h[i - 1]; A[i, i] = 2 * (h[i - 1] + h[i]); A[i, i + 1] = h[i]; r[i] = 6 * ((Y[i + 1] - Y[i]) / h[i] - (Y[i] - Y[i - 1]) / h[i - 1])
     m = np.linalg.solve(A, r)
@@ -27,7 +27,7 @@ def spline(xs, ys, warp=None):
     return f
 
 def mono(xs, ys, warp=None):
-    """Như spline nhưng không bao giờ vọt lố (pchip): dùng cho đường có khúc gấp."""
+    """Like spline but it never overshoots (pchip): for lines with a sharp bend."""
     w = warp or (lambda v: v); X = w(np.asarray(xs, float)); Y = np.asarray(ys, float); h = np.diff(X); s = np.diff(Y) / h; m = np.zeros(len(X)); m[0], m[-1] = s[0], s[-1]
     for i in range(1, len(X) - 1):
         if s[i - 1] * s[i] > 0: a, b = 2 * h[i] + h[i - 1], h[i] + 2 * h[i - 1]; m[i] = (a + b) / (a / s[i - 1] + b / s[i])
@@ -37,19 +37,19 @@ def mono(xs, ys, warp=None):
     return f
 
 def quarter(a, b, n, k=300):
-    """1/4 siêu elip từ (0,b) tới (a,0): n=2 là elip, n>2 vuông hơn, n<2 nhọn hơn"""
+    """a quarter superellipse from (0,b) to (a,0): n=2 is an ellipse, n>2 is squarer, n<2 is more pointed"""
     t = np.linspace(0, np.pi / 2, k); return np.stack([a * np.sin(t) ** (2 / n), b * np.cos(t) ** (2 / n)], -1)
 def by_arc(P, g):
-    """Lấy lại điểm trên đường gấp khúc P theo tỉ lệ độ dài g (0..1)"""
+    """Resamples the polyline P at the length fractions g (0..1)"""
     s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))]; s /= s[-1]; return np.stack([np.interp(g, s, P[:, k]) for k in range(P.shape[1])], -1)
 
-# ---------- lưới ----------
+# ---------- meshes ----------
 class Skin:
-    """Gom đỉnh, tứ giác, tam giác. Đường chéo tứ giác chọn sau, sao cho mặt phẳng nhất."""
+    """Collects vertices, quads and triangles. The diagonal of each quad is chosen later, to be as flat as possible."""
     def __init__(s): s.V = np.zeros((0, 3)); s.Q = []; s.T = []
     def add(s, P): i = len(s.V); s.V = np.vstack([s.V, np.asarray(P, float)]); return np.arange(i, i + len(P))
     def grid(s, rings, ts, skip=()):
-        """rings: các vòng kín (mảng chỉ số), xếp từ mũi về đuôi; ts: tham số cột 0..2 (0 = đỉnh lưng, 1 = giữa bụng). skip: ô (i, j) bỏ trống"""
+        """rings: closed loops (arrays of indices) from nose to tail; ts: column parameter 0..2 (0 = top of the back, 1 = middle of the belly). skip: cells (i, j) left empty"""
         skip = set(skip)
         for i in range(len(rings) - 1):
             A, B, ta, tb = rings[i], rings[i + 1], ts[i], ts[i + 1]
@@ -67,7 +67,7 @@ class Skin:
         return np.concatenate(T)
 
 def stitch(A, ta, B, tb):
-    """Khâu hai vòng kín có số cột khác nhau"""
+    """Stitches two closed loops with different numbers of columns"""
     na, nb = len(A), len(B); ta = np.r_[ta, ta[0] + 2]; tb = np.r_[tb, tb[0] + 2]; i = j = 0; out = []
     while i < na or j < nb:
         if j >= nb or (i < na and ta[i + 1] <= tb[j + 1] + 1e-9): out.append((A[i % na], A[(i + 1) % na], B[j % nb])); i += 1
@@ -75,23 +75,23 @@ def stitch(A, ta, B, tb):
     return out
 
 def hole(rings, i0, i1, j0, j1):
-    """Lỗ khoét trên lưới thân: vòng i0..i1, cột j0..j1 (j âm = nửa bên -X). Trả về mép lỗ (dọc j0 từ trước ra sau, xuống, dọc j1 từ sau ra trước, lên) và các ô phải bỏ."""
+    """A hole cut in the body grid: rings i0..i1, columns j0..j1 (negative j = the -X half). Returns the rim of the hole (along j0 from front to back, down, along j1 from back to front, up) and the cells to leave out."""
     n = len(rings[i0]); g = lambda i, j: rings[i][j % n]
     L = [g(i, j0) for i in range(i0, i1)] + [g(i1, j) for j in range(j0, j1)] + [g(i, j1) for i in range(i1, i0, -1)] + [g(i0, j) for j in range(j1, j0, -1)]
     return np.array(L), [(i, j % n) for i in range(i0, i1) for j in range(j0, j1)]
 
 def foil_map(n1, n2, ca=0.07, cb=0.94, p=1.3):
-    """Khớp mép lỗ (n1 đoạn dọc, n2 đoạn ngang) với mặt cắt cánh: mỗi điểm có (c = vị trí từ mép trước 0 tới mép sau 1, sd = +1 mặt trên, -1 mặt dưới)"""
+    """Fits the rim of the hole (n1 segments along, n2 across) to a wing section: each point has (c = position from the leading edge 0 to the trailing edge 1, sd = +1 upper side, -1 lower side)"""
     c = ca + (cb - ca) * (np.arange(n1 + 1) / n1) ** p; f = np.linspace(1, -1, n2 + 1)[1:-1]; te = 1 - (1 - cb) * f ** 2; le = ca * f ** 2
     return np.r_[c, te, c[::-1], le], np.r_[np.ones(n1 + 1), np.sign(np.round(f, 6)), -np.ones(n1 + 1), -np.sign(np.round(f, 6))]
 def foil(le, te, up, th, c, sd, camber=0.0, edge=0.0):
-    """Mặt cắt cánh: mép trước tròn, mép sau mỏng. th = bề dày lớn nhất, edge = bề dày mép sau"""
+    """Wing section: round leading edge, thin trailing edge. th = greatest thickness, edge = thickness at the trailing edge"""
     h = 5 * (0.2969 * np.sqrt(c) - 0.1260 * c - 0.3516 * c ** 2 + 0.2843 * c ** 3 - 0.1036 * c ** 4); le, te, up = (np.asarray(v, float) for v in (le, te, up))
     return le + (te - le) * c[:, None] + up * (sd * (h * th + edge * 0.5 * c) + camber * 4 * c * (1 - c))[:, None]
 
 def limb(P0, N0, secs, fil=4, k0=1.0, k1=1.0, tip=None):
-    """Kéo vây ra khỏi mép lỗ P0 (pháp tuyến thân N0): fil vòng bo cong tiếp tuyến với da, rồi các mặt cắt secs, rồi chóp.
-    Trả về (đỉnh mới, mặt; chỉ số 0..M-1 là mép lỗ, vòng thứ mấy của từng đỉnh mới)"""
+    """Pulls a fin out of the rim P0 (body normals N0): fil rounded loops tangent to the skin, then the sections secs, then the tip.
+    Returns (new vertices, faces; indices 0..M-1 are the rim, and which loop each new vertex belongs to)"""
     M = len(P0); P1 = secs[0]; D = np.linalg.norm(P1 - P0, axis=1, keepdims=True); T0 = P1 - P0; T0 = unit(T0 - N0 * dot(T0, N0)) * D * k0; T1 = unit(unit(P1 - P1.mean(0)) * 0 + (secs[1] - secs[0])) * D * k1; R = []
     for q in range(1, fil + 1):
         t = q / (fil + 1); R.append((1 + 2 * t) * (1 - t) ** 2 * P0 + t * (1 - t) ** 2 * T0 + t * t * (3 - 2 * t) * P1 + t * t * (t - 1) * T1)
@@ -102,21 +102,21 @@ def limb(P0, N0, secs, fil=4, k0=1.0, k1=1.0, tip=None):
     return V, F, T, np.r_[np.repeat(np.arange(len(R)), M), len(R)]
 
 def plug(sk, loop, new, F, T, flip=False):
-    """Gắn vây (kết quả của limb) vào lưới thân. flip = bản soi gương cho bên -X"""
+    """Attaches a fin (the result of limb) to the body mesh. flip = the mirrored copy for the -X side"""
     M = len(loop); ids = sk.add(new); m = np.r_[loop, ids]
     sk.Q += [tuple(m[list(f[::-1] if flip else f)]) for f in F]; sk.T += [tuple(m[list(t[::-1] if flip else t)]) for t in T]; return ids
 
 def vnormals(V, T):
-    """Pháp tuyến đỉnh, cân theo góc"""
+    """Vertex normals, weighted by angle"""
     P = [V[T[:, k]] for k in range(3)]; fn = np.cross(P[1] - P[0], P[2] - P[0]); fn /= np.linalg.norm(fn, axis=1, keepdims=True) + 1e-20; N = np.zeros_like(V)
     for k in range(3):
         a, b = unit(P[(k + 1) % 3] - P[k]), unit(P[(k + 2) % 3] - P[k]); np.add.at(N, T[:, k], fn * np.arccos(np.clip((a * b).sum(1), -1, 1))[:, None])
     return unit(N)
 def centroid(V, T): a, b, c = V[T[:, 0]], V[T[:, 1]], V[T[:, 2]]; v = (a * np.cross(b, c)).sum(1) / 6; return (v[:, None] * (a + b + c) / 4).sum(0) / v.sum(), v.sum()
 
-# ---------- miếng đắp ----------
+# ---------- patches ----------
 class Surf:
-    """Mặt thân để chiếu miếng đắp lên: trả về vị trí, pháp tuyến, màu, _MAT nội suy đúng tại chỗ chạm"""
+    """The body surface that patches are projected onto: returns position, normal, colour and _MAT interpolated right where it is hit"""
     def __init__(s, V, T, N, C, M): s.V, s.T, s.N, s.C, s.M = V, T, N, C, M; s.b = BVHTree.FromPolygons([Vector(p) for p in V], [tuple(int(i) for i in t) for t in T], all_triangles=True)
     def _at(s, h):
         if h[0] is None: return None
@@ -126,8 +126,8 @@ class Surf:
     def ray(s, o, d, dist=50): return s._at(s.b.ray_cast(Vector(o), Vector(unit(d)), dist))
 
 def patch(sf, p, n, fwd, rings, seg=8, sink=0.002, lift=0.5, phase=0.0, flush=1):
-    """Miếng đắp đồng tâm quanh p trên mặt sf. rings: từ ngoài vào trong, mỗi vòng (off (seg,2) hoặc (a, b), cao). Vòng cuối có thể là ((0,0), cao) = một điểm.
-    off tính theo (fwd, vuông góc fwd trên mặt da, phía nào có +Y nhiều hơn). flush = số vòng ngoài cùng giữ nguyên pháp tuyến + AO của da (để không lộ viền)."""
+    """A concentric patch around p on the surface sf. rings: from outside to inside, each loop is (off (seg,2) or (a, b), height). The last loop can be ((0,0), height) = a single point.
+    off is measured along (fwd, the perpendicular to fwd on the skin, whichever side has more +Y). flush = how many outer loops keep the skin's normals + AO (so that the edge does not show)."""
     n = unit(n); fwd = unit(np.asarray(fwd, float) - n * np.dot(fwd, n)); up = np.cross(fwd, n); up = -up if up[1] < -1e-6 else up; sg = np.dot(np.cross(fwd, up), n) > 0; a = np.arange(seg) / seg * 2 * np.pi + phase; V, C, M, N, R, O = [], [], [], [], [], []; idx = []
     for r, (off, h) in enumerate(rings):
         off = np.asarray(off, float); pt = off.ndim == 1 and abs(off).max() < 1e-9
@@ -145,7 +145,7 @@ def patch(sf, p, n, fwd, rings, seg=8, sink=0.002, lift=0.5, phase=0.0, flush=1)
     return dict(V=np.array(V), T=np.array(T), C=np.array(C), M=np.array(M), N=np.array(N), R=np.array(R), O=np.array(O), K=np.array(R) < flush)
 
 def strip(sf, pts, nrm, wid, h=0.005, col=None, k=0.6):
-    """Vệt sẹo: dải mỏng nhọn hai đầu, nằm sát mặt da. pts (K,3) điểm gần mặt da, nrm hướng ra ngoài"""
+    """A scar: a thin strip pointed at both ends, lying flat on the skin. pts (K,3) points near the skin, nrm pointing outwards"""
     P, N, C, M = [], [], [], []
     for p, n in zip(pts, nrm):
         r = sf.ray(p + n * 0.4, -n, 0.9) or sf.near(p); P.append(r[0]); N.append(r[1]); C.append(r[2]); M.append(r[3])
@@ -156,7 +156,7 @@ def strip(sf, pts, nrm, wid, h=0.005, col=None, k=0.6):
     return dict(V=V, T=T, C=C, M=M, N=N, K=np.ones(len(V), bool))
 
 def ball(c, r, axis, up, rings, seg=16):
-    """Con ngươi: chỏm cầu nhìn theo axis. rings: [(góc độ, bán kính ngang x dọc, màu, độ nhám)] từ giữa ra"""
+    """The pupil: a spherical cap seen along axis. rings: [(angle in degrees, radius across x along, colour, roughness)] from the centre outwards"""
     axis = unit(axis); up = unit(np.asarray(up, float) - axis * np.dot(up, axis)); sd = np.cross(up, axis); a = np.arange(seg) / seg * 2 * np.pi; V, C, M = [c + axis * r], [(*rings[0][1], 1)], [(rings[0][2], 0, 0, 0)]
     for g, col, ro, *ov in rings[1:]:
         o = ov[0] if ov else 1.0; g = math.radians(g)
@@ -169,8 +169,8 @@ def ball(c, r, axis, up, rings, seg=16):
     return dict(V=V, T=T, C=np.array(C, float), M=np.array(M, float), N=unit(V - c))
 
 def socket(sk, loops, on, at, fwd, lids, seg):
-    """Hốc mắt liền da: nối mép lỗ với các vòng mí. loops = (mép lỗ bên +X, bên -X); on(p) -> (điểm trên mặt da trơn gần p, pháp tuyến) bên +X; at = tâm mắt;
-    lids = [(off (seg,2) theo (trước, lên), cao[, k]), ...] từ ngoài vào; k = 0 đo cao từ mặt da, 1 đo từ mặt phẳng tiếp xúc ở tâm mắt. Trả về (tâm, pháp tuyến, trước, lên, [đỉnh bên +X, bên -X])"""
+    """An eye socket in one piece with the skin: joins the rim of the hole to the eyelid loops. loops = (rim on the +X side, on the -X side); on(p) -> (point on the smooth skin near p, normal) on the +X side; at = centre of the eye;
+    lids = [(off (seg,2) along (forward, up), height[, k]), ...] from outside to inside; k = 0 measures the height from the skin, 1 from the tangent plane at the centre of the eye. Returns (centre, normal, forward, up, [vertices on +X, on -X])"""
     at, n = on(np.asarray(at, float)); f = unit(np.asarray(fwd, float) - n * np.dot(fwd, n)); u = unit(np.cross(f, n)); u = u * np.sign(u[1]); L = sk.V[loops[0]] - at; x, y = L @ f, L @ u; aL = np.arctan2(y, x); k = np.argsort(aL); o0 = lids[0][0]
     a0 = np.arctan2(o0[:, 1], o0[:, 0]); r0 = np.hypot(*o0.T); rl = np.interp(a0, aL[k], np.hypot(x, y)[k], period=2 * np.pi); lids = [(o0 * (lerp(r0, rl, .42) / r0)[:, None], 0)] + list(lids); P = []
     for lid in lids:
@@ -185,12 +185,12 @@ def socket(sk, loops, on, at, fwd, lids, seg):
     return at, n, f, u, out
 
 def oval(A, B, seg, q=1.0, dy=0.0):
-    """Vòng bầu dục (q > 1: nhọn hai khoé như khe mắt)"""
+    """An oval (q > 1: pointed at both corners, like the slit of an eye)"""
     a = np.arange(seg) / seg * 2 * np.pi; return np.stack([A * np.sign(np.cos(a)) * np.abs(np.cos(a)) ** q, B * np.sign(np.sin(a)) * np.abs(np.sin(a)) ** q + dy], -1)
-def updown(seg, u, d): a = np.arange(seg) / seg * 2 * np.pi; return d + (u - d) * smooth(-.45, .45, np.sin(a))   # chiều cao mí trên u, mí dưới d, chuyển êm ở khoé
+def updown(seg, u, d): a = np.arange(seg) / seg * 2 * np.pi; return d + (u - d) * smooth(-.45, .45, np.sin(a))   # height of the upper lid u and the lower lid d, changing smoothly at the corners
 
 def voronoi(P, lo, hi):
-    """Ô Voronoi (cắt trong khung chữ nhật) của các hạt P (n,2): trả về list đa giác ngược chiều kim đồng hồ"""
+    """Voronoi cells (clipped to a rectangle) of the seeds P (n,2): returns a list of counterclockwise polygons"""
     P = np.asarray(P, float); out = []
     for i, p in enumerate(P):
         poly = [np.array(q, float) for q in ((lo[0], lo[1]), (hi[0], lo[1]), (hi[0], hi[1]), (lo[0], hi[1]))]
@@ -206,7 +206,7 @@ def voronoi(P, lo, hi):
     return out
 
 def scale_plate(poly, to3d, gap, h, c_out, c_in, mat, inner=.55, minr=.004, rim=.55):
-    """Một vảy: đa giác 2D co vào gap, chiếu lên da bằng to3d(uv) -> (điểm, pháp tuyến, _MAT của da, AO). Viền màu c_out, giữa c_in."""
+    """One scale: a 2D polygon shrunk by gap and projected onto the skin by to3d(uv) -> (point, normal, the skin's _MAT, AO). Edge colour c_out, centre colour c_in."""
     c = poly.mean(0); e = np.roll(poly, -1, 0) - poly; ln = np.linalg.norm(e, axis=1); keep = ln > gap * .8; poly = poly[keep]
     if len(poly) < 3: return None
     c = poly.mean(0); r = np.linalg.norm(poly - c, axis=1)
@@ -224,35 +224,35 @@ def merge_parts(ps):
         n = len(p['V']); K.append(p.get('K', np.zeros(n, bool))); V.append(p['V']); T.append(np.asarray(p['T']) + o); C.append(p['C']); M.append(p['M']); q = vnormals(p['V'], np.asarray(p['T'])); k = p.get('N'); N.append(q if k is None else np.where(np.isnan(k), q, k)); o += n
     return dict(V=np.concatenate(V), T=np.concatenate(T), C=np.concatenate(C), M=np.concatenate(M), N=np.concatenate(N), K=np.concatenate(K))
 
-# ---------- hoàn thiện ----------
+# ---------- finishing ----------
 def ao(part, others=(), dist=0.5, samples=40, power=1.0):
-    """Tính AO cho một phần (có thể bị phần khác che), ghi vào C[:,3]"""
+    """Computes AO for one part (which other parts may cover) and writes it into C[:,3]"""
     a = mesh_obj('ao_a', part['V'], part['T']); b = [mesh_obj('ao_b', o['V'], o['T']) for o in others]; k = bake_ao(a, dist, samples, others=b, power=power)
     for o in (a, *b): m = o.data; bpy.data.objects.remove(o); bpy.data.meshes.remove(m)
-    q = part.get('K'); k = k if q is None else np.where(q, part['C'][:, 3], k); part['C'][:, 3] = k; return k   # K: đỉnh nằm sát da (viền miếng đắp, sẹo) giữ AO của thân
+    q = part.get('K'); k = k if q is None else np.where(q, part['C'][:, 3], k); part['C'][:, 3] = k; return k   # K: vertices lying flat on the skin (edges of patches, scars) keep the AO of the body
 
 def solid(name, part):
-    """Tạo object cuối cùng, gắn pháp tuyến riêng"""
+    """Creates the final object with its own normals"""
     ob = mesh_obj(name, part['V'], part['T'], part['C'], part['M']); ob.data.normals_split_custom_set_from_vertices([tuple(v) for v in to_b(part['N'])]); return ob
 
 def ship(name, ob, info):
-    """Xuất GLB và ghi số đo vào animals.json"""
+    """Exports the GLB and writes the measurements into animals.json"""
     export(os.path.join(MODELS, name + '.glb'), [ob]); f = os.path.join(MODELS, 'animals.json'); j = json.load(open(f)) if os.path.exists(f) else {}
-    j[name] = {k: ([round(float(x), 4) for x in v] if hasattr(v, '__len__') else v) for k, v in info.items()}; json.dump(j, open(f, 'w'), indent=1, ensure_ascii=False); print('SO DO', name, j[name])
+    j[name] = {k: ([round(float(x), 4) for x in v] if hasattr(v, '__len__') else v) for k, v in info.items()}; json.dump(j, open(f, 'w'), indent=1, ensure_ascii=False); print('MEASURED', name, j[name])
 
 def dress(ob, T, uv, n):
-    """Gắn UV (T,3,2) tính bằng điểm ảnh của ảnh n x n (y xuống) vào lưới; kiểm tra thứ tự góc còn khớp"""
-    me = ob.data; k = len(me.loops); a = np.zeros(k, np.int32); me.loops.foreach_get('vertex_index', a); assert k == len(T) * 3 and (a.reshape(-1, 3) == np.asarray(T)).all(), 'lưới bị Blender đổi thứ tự'
+    """Attaches UVs (T,3,2), measured in pixels of an n x n image (y down), to the mesh; checks that the corner order still matches"""
+    me = ob.data; k = len(me.loops); a = np.zeros(k, np.int32); me.loops.foreach_get('vertex_index', a); assert k == len(T) * 3 and (a.reshape(-1, 3) == np.asarray(T)).all(), 'Blender changed the order of the mesh'
     q = np.asarray(uv, float).reshape(-1, 2) / n; q[:, 1] = 1 - q[:, 1]; L = me.uv_layers.new(name='UVMap'); L.data.foreach_set('uv', q.astype(np.float32).ravel())
 def vertex_paint(W, T, uv, colour, rough, lod=3):
-    """Lấy màu và độ nhám gần đúng cho từng đỉnh từ ảnh đã nướng (dùng khi ảnh chưa tải xong)"""
+    """Takes approximate colour and roughness for each vertex from the baked image (used while the image has not loaded yet)"""
     import paint; m1, m2 = paint.mips(colour), paint.mips(rough); u = np.asarray(uv).reshape(-1, 2); i = np.asarray(T).ravel(); l = np.full(len(u), float(lod)); c, r = paint.sample(m1, u[:, 0], u[:, 1], l), paint.sample(m2, u[:, 0], u[:, 1], l); n = np.bincount(i, minlength=len(W['V'])).clip(1)
     for k in range(3): W['C'][:, k] = np.bincount(i, weights=c[:, k], minlength=len(W['V'])) / n
     W['M'][:, 0] = np.bincount(i, weights=r[:, 0], minlength=len(W['V'])) / n
 def export_uv(path, ob):
-    """Như lib.export nhưng kèm TEXCOORD_0"""
+    """Like lib.export but with TEXCOORD_0"""
     bpy.ops.object.select_all(action='DESELECT'); ob.hide_set(False); ob.select_set(True); os.makedirs(os.path.dirname(path), exist_ok=True)
-    bpy.ops.export_scene.gltf(filepath=path, export_format='GLB', use_selection=True, export_yup=True, export_apply=True, export_attributes=True, export_vertex_color='ACTIVE', export_all_vertex_colors=False, export_active_vertex_color_when_no_material=True, export_normals=True, export_tangents=False, export_texcoords=True, export_materials='NONE', export_animations=False, export_skins=False, export_morph=False, export_extras=True); print('XUAT', path, os.path.getsize(path) // 1024, 'KB')
+    bpy.ops.export_scene.gltf(filepath=path, export_format='GLB', use_selection=True, export_yup=True, export_apply=True, export_attributes=True, export_vertex_color='ACTIVE', export_all_vertex_colors=False, export_active_vertex_color_when_no_material=True, export_normals=True, export_tangents=False, export_texcoords=True, export_materials='NONE', export_animations=False, export_skins=False, export_morph=False, export_extras=True); print('EXPORTED', path, os.path.getsize(path) // 1024, 'KB')
 def note(name, info, folder=MODELS):
-    """Ghi số đo của một con vào animals.json, giữ nguyên các con khác"""
-    f = os.path.join(folder, 'animals.json'); j = json.load(open(f)) if os.path.exists(f) else {}; j[name] = {k: ([round(float(x), 4) for x in v] if hasattr(v, '__len__') else v) for k, v in info.items()}; json.dump(j, open(f, 'w'), indent=1, ensure_ascii=False); print('SO DO', name, j[name])
+    """Writes one animal's measurements into animals.json and leaves the others untouched"""
+    f = os.path.join(folder, 'animals.json'); j = json.load(open(f)) if os.path.exists(f) else {}; j[name] = {k: ([round(float(x), 4) for x in v] if hasattr(v, '__len__') else v) for k, v in info.items()}; json.dump(j, open(f, 'w'), indent=1, ensure_ascii=False); print('MEASURED', name, j[name])

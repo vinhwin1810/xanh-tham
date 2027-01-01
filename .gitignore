@@ -1,5 +1,6 @@
 node_modules/
 dist/
+draft/
 .vercel/
 __pycache__/
 .DS_Store

@@ -1,8 +1,8 @@
-"""San hô, hải quỳ, bọt biển, rong, đá... của rạn -> tho/models/corals.glb
-Chạy:  Blender --background --factory-startup --python blender/corals.py -- [loai ...] [--sheet DIR] [--far DIR] [--collage DIR] [--export [--out FILE]]
-  không ghi loại nào = tất cả.  --sheet: ảnh từng loại.  --far: lod1 cạnh lod2, soi gần và đúng cỡ 25 điểm ảnh.  --collage: ảnh cả rạn.  --export: ghi GLB (luôn đủ mọi loại), --out: ghi ra file khác.
-Lưới tên <loai>_<bien the>_lod0 / _lod1 / _lod2 (lod2: tối đa 90 tam giác, cho cây cao chưa tới ~25 điểm ảnh). COLOR_0.rgb = bản đồ sáng tối trung tính (game nhân màu riêng từng cây), a = AO.
-_MAT: x nhám, y xuyên sáng, z độ đung đưa (san hô cứng = 0), w = đầu cành / mép đang mọc (game pha màu thứ hai).
+"""Corals, anemones, sponges, seaweed, rocks... of the reef -> raw/models/corals.glb
+Run:  Blender --background --factory-startup --python blender/corals.py -- [kind ...] [--sheet DIR] [--far DIR] [--collage DIR] [--export [--out FILE]]
+  no kind given = all of them.  --sheet: a picture of each kind.  --far: lod1 next to lod2, up close and at the real size of 25 pixels.  --collage: a picture of the whole reef.  --export: write the GLB (always with every kind), --out: write to another file.
+Meshes are named <kind>_<variant>_lod0 / _lod1 / _lod2 (lod2: at most 90 triangles, for corals less than ~25 pixels tall). COLOR_0.rgb = a neutral light-and-dark map (the game multiplies in each coral's own colour), a = AO.
+_MAT: x roughness, y translucency, z how much it sways (hard corals = 0), w = branch tips / growing edges (where the game mixes in the second colour).
 """
 import sys, os, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -12,25 +12,25 @@ import openvdb as vdb
 
 UP = np.array([0.0, 1.0, 0.0]); GOLD = np.pi * (3 - np.sqrt(5))
 
-# ---------------------------------------------------------------- đồ nghề riêng
+# ---------------------------------------------------------------- tools
 def unit(v): v = np.asarray(v, float); return v / (np.linalg.norm(v, axis=-1, keepdims=True) + 1e-12)
 def perp(d, rng=None):
-    """vector đơn vị vuông góc với d (ngẫu nhiên nếu có rng)"""
+    """a unit vector perpendicular to d (random if rng is given)"""
     a = rng.normal(size=3) if rng is not None else (np.array([0.3, 0.1, 0.95]) if abs(d[1]) > 0.8 else UP)
     a = a - d * np.dot(a, d); return unit(a)
 def tilt(d, ang, rng): return unit(d * np.cos(ang) + perp(d, rng) * np.sin(ang))
 def resample(P, s):
-    """điểm trên đường gấp khúc P tại các độ dài s"""
+    """points on the polyline P at the lengths s"""
     L = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))]); return np.stack([np.interp(s, L, P[:, i]) for i in range(P.shape[1])], -1)
 def plen(P): return float(np.linalg.norm(np.diff(P, axis=0), axis=1).sum())
 def lerp(a, b, t): return a + (b - a) * t
 def waves(rng, ks, amp):
-    """hàm tuần hoàn theo góc: tổng vài sóng lệch pha, biên độ giảm theo tần số"""
+    """a periodic function of angle: a sum of a few waves with different phases, amplitude falling with frequency"""
     ph = rng.random(len(ks)) * 2 * np.pi; am = np.array([amp * rng.uniform(0.6, 1.3) / (1 + 0.35 * i) for i in range(len(ks))])
     return lambda a: sum(am[i] * np.sin(k * np.asarray(a) + ph[i]) for i, k in enumerate(ks))
 
 class Mesh:
-    """gom nhiều mảnh; mỗi đỉnh mang: grey (sáng tối), tip, sway, tr (xuyên sáng), rough"""
+    """collects pieces; each vertex carries: grey (light and dark), tip, sway, tr (translucency), rough"""
     KEYS = ('grey', 'tip', 'sway', 'tr', 'rough'); DEF = dict(grey=0.8, tip=0.0, sway=0.0, tr=0.0, rough=0.8)
     def __init__(s): s.V, s.F, s.A, s.N, s.n, s.info = [], [], [], [], 0, []
     def add(s, V, F, nrm=None, **kw):
@@ -38,7 +38,7 @@ class Mesh:
         for i, k in enumerate(s.KEYS): A[:, i] = kw.get(k, s.DEF[k])
         s.V.append(np.asarray(V, float)); s.A.append(A); s.N.append(np.full((n, 3), np.nan) if nrm is None else np.asarray(nrm, float)); o = s.n; s.F += [tuple(i + o for i in f) for f in F]; s.n += n
     def tube(s, P, R, seg, apex=None, ell=None, side=None, bend=0.0, phase=0.0, jit=0.0, rng=None, **kw):
-        """ống theo đường P, bán kính R; apex = chóp nhô thêm (mét) hoặc None; ell = tỉ lệ dẹt; thuộc tính là số hoặc mảng theo vòng (thêm 1 giá trị cho chóp)"""
+        """a tube along P with radius R; apex = an extra raised tip (metres) or None; ell = how flat it is; attributes are numbers or arrays per ring (plus one value for the tip)"""
         P = np.asarray(P, float); K = len(P); R = np.broadcast_to(np.asarray(R, float), (K,)); T = unit(np.gradient(P, axis=0))
         n = np.asarray(side, float) if side is not None else perp(T[0]); a = phase + np.arange(seg) / seg * 2 * np.pi; V = np.empty((K, seg, 3))
         ell = np.broadcast_to(np.asarray(1.0 if ell is None else ell, float), (K,)); ca, sa = np.cos(a), np.sin(a)
@@ -53,21 +53,21 @@ class Mesh:
             else: at[k_] = v
         s.add(V, F, **at)
     def cone(s, p, d, h, r, seg=3, phase=0.0, **kw):
-        """gai / núm nhỏ: đáy seg cạnh + chóp, thuộc tính (đáy, chóp)"""
+        """a small spike / nub: a base of seg sides + a tip, attributes (base, tip)"""
         n = perp(d); b = np.cross(d, n); a = phase + np.arange(seg) / seg * 2 * np.pi
         V = np.vstack([p + r * (np.cos(a)[:, None] * n + np.sin(a)[:, None] * b), p + d * h]); F = [(j, (j + 1) % seg, seg) for j in range(seg)]
         s.add(V, F, **{k: (np.append(np.full(seg, v[0]), v[1]) if np.ndim(v) else v) for k, v in kw.items()})
     def nub(s, p, d, h, r, w=0.45, seg=0, phase=0.0, **kw):
-        """ngón cụt 5 tam giác: đáy 3 cạnh, đỉnh là một sống ngắn (không nhọn như cone); thuộc tính (đáy, đỉnh)"""
+        """a stubby finger of 5 triangles: a 3-sided base, its top a short ridge (not pointed like cone); attributes (base, top)"""
         n0 = perp(d); b0 = np.cross(d, n0); n = np.cos(phase) * n0 + np.sin(phase) * b0; b = np.cross(d, n); c, q = 0.866 * r, 0.5 * r
         V = np.array([p - n * c - b * q, p + n * c - b * q, p + b * r, p + d * h - n * r * w, p + d * h * 0.96 + n * r * w]); s.add(V, [(0, 1, 4, 3), (1, 2, 4), (2, 0, 3), (2, 3, 4)], **{k: ([v[0]] * 3 + [v[1]] * 2 if np.ndim(v) else v) for k, v in kw.items()})
     def blade(s, P, W, side, **kw):
-        """lá mỏng hai mặt thật: đường P, nửa bề rộng W, hướng ngang side; thuộc tính theo từng nút"""
+        """a thin blade with two real sides: along P, half width W, sideways direction side; attributes per node"""
         P = np.asarray(P, float); K = len(P); L, R = P - side * np.asarray(W)[:, None], P + side * np.asarray(W)[:, None]; V = np.concatenate([L, R, L, R]); F = []
         for i in range(K - 1): F += [(i, K + i, K + i + 1, i + 1), (3 * K + i, 2 * K + i, 2 * K + i + 1, 3 * K + i + 1)]
         s.add(V, F, **{k: np.tile(v, 4) if np.ndim(v) else v for k, v in kw.items()})
     def shell(s, G, th, close_u=False, rim_v=True, rim_u=True, attr=None):
-        """tấm mỏng hai mặt từ lưới G (Nu,Nv,3) (mặt trên = hướng du x dv), bề dày th (Nu,Nv). attr: dict mảng (Nu,Nv)"""
+        """a thin two-sided sheet from the grid G (Nu,Nv,3) (upper side = direction du x dv), thickness th (Nu,Nv). attr: dict of arrays (Nu,Nv)"""
         Nu, Nv = G.shape[:2]
         du = np.gradient(G, axis=0) if not close_u else (np.roll(G, -1, 0) - np.roll(G, 1, 0)) / 2
         N = unit(np.cross(np.gradient(G, axis=1), du)); B = G - N * np.asarray(th)[..., None]; V = np.concatenate([G.reshape(-1, 3), B.reshape(-1, 3)]); o = Nu * Nv; F = []; U = Nu if close_u else Nu - 1
@@ -83,7 +83,7 @@ class Mesh:
     def tris(s): return sum(len(f) - 2 for f in s.F)
 
 def make(name, m, seed=0, noise=0.07, freq=9.0):
-    """Mesh -> object, tô bản đồ sáng tối trung tính"""
+    """Mesh -> object, painted with the neutral light-and-dark map"""
     V, F, A = m.arrays(); n1 = fbm(V, freq, 3, seed); n2 = fbm(V, freq * 0.35, 2, seed + 4)
     g = np.clip(A[:, 0] * (1 + noise * 1.6 * n1), 0.3, 1.0); C = np.clip(g[:, None] * (1 + np.outer(n2, [0.07, 0.0, -0.08])), 0, 1)
     M = np.stack([A[:, 4], A[:, 3], A[:, 2], A[:, 1]], -1); ob = mesh_obj(name, V, F, C, np.clip(M, 0, 1)); N = np.concatenate(m.N); ok = ~np.isnan(N[:, 0])
@@ -91,22 +91,22 @@ def make(name, m, seed=0, noise=0.07, freq=9.0):
     return ob
 
 def crevice(ob, k=0.22):
-    """tối thêm chút ở khe (theo AO) trong kênh màu, giữ khoảng 0.5..1"""
+    """a little darker in the gaps (by AO) in the colour channel, kept within about 0.5..1"""
     c = get_attr(ob, 'Col'); c[:, :3] *= (1 - k + k * smooth(0.08, 0.7, c[:, 3]))[:, None]; put_attr(ob, 'Col', c)
 
 def transfer(src, dst, near=10):
-    """màu + AO của bản xa lấy từ bản gần (trung bình 10 đỉnh gần nhất) để đổi LOD không nháy sáng tối"""
+    """colour + AO of the distant version come from the near version (mean of the 10 nearest vertices), so that changing LOD does not flicker"""
     a, b = verts(src), verts(dst); c = get_attr(src, 'Col'); kd = KDTree(len(a)); [kd.insert(p, i) for i, p in enumerate(a)]; kd.balance(); out = np.zeros((len(b), 4))
     for i, p in enumerate(b): h = kd.find_n(p, near); w = np.array([1 / (x[2] + 0.012) for x in h]); out[i] = (c[[x[1] for x in h]] * w[:, None]).sum(0) / w.sum()
     put_attr(dst, 'Col', out)
 
 def borrow(src, dst, k=1.0, near=2):
-    """bản xa mượn pháp tuyến bản gần tại đỉnh gần nhất -> bóng đổ gồ ghề như bản gần"""
+    """the distant version borrows the near version's normal at the nearest vertex -> its shading is as bumpy as the near one"""
     a, b, na, nb = verts(src), verts(dst), normals(src), np.array(normals(dst), float); kd = KDTree(len(a)); [kd.insert(p, i) for i, p in enumerate(a)]; kd.balance(); t = np.array([na[[x[1] for x in kd.find_n(p, near)]].mean(0) for p in b]); N = unit(nb * (1 - k) + unit(t) * k); bad = (N * nb).sum(1) < 0.25; N[bad] = nb[bad]
     at = dst.data.attributes.get('custom_normal') or dst.data.attributes.new('custom_normal', 'FLOAT_VECTOR', 'POINT'); at.data.foreach_set('vector', np.asarray(to_b(N), np.float32).ravel()); dst.data.update()
 
 def seen(ob):
-    """màu.AO.đầu cành trung bình trên phần MẮT THẤY (bắn tia song song từ 6 hướng, cao 7 và 24 độ như lúc bơi) -> (rgb x AO x nắng, AO, tip, AO x nắng)"""
+    """mean colour.AO.tip over the part the EYE SEES (parallel rays from 6 directions, 7 and 24 degrees up as when swimming) -> (rgb x AO x sun, AO, tip, AO x sun)"""
     me = ob.data; me.calc_loop_triangles(); LN = np.zeros((len(me.vertices), 3)); [LN.__setitem__(l.vertex_index, n.vector) for l, n in zip(me.loops, me.corner_normals)]; sun = to_b(unit(np.array([0.30, 0.90, 0.32]))); co = [v.co.copy() for v in me.vertices]; tr = [tuple(t.vertices) for t in me.loop_triangles]; bv = BVHTree.FromPolygons(co, tr); c = get_attr(ob, 'Col'); w = get_attr(ob, '_MAT')[:, 3]; A = np.array(co); ctr = Vector((A.min(0) + A.max(0)) / 2); R = np.linalg.norm(np.ptp(A, 0)) / 2; out = []
     for k in range(6):
         d = Vector((math.cos(k * 1.047), math.sin(k * 1.047), (0.12, 0.45)[k % 2])).normalized(); u = d.orthogonal().normalized(); v = d.cross(u)
@@ -117,20 +117,20 @@ def seen(ob):
                 i = tr[h[2]]; q = 1 / (np.linalg.norm(A[list(i)] - np.array(h[0]), axis=1) + 1e-4); q /= q.sum(); e = (c[list(i)] * q[:, None]).sum(0); lit = (0.15 + 0.85 * e[3]) * (0.38 + 0.62 * max(0.0, float(np.dot(unit((LN[list(i)] * q[:, None]).sum(0)), sun)))); out.append((e[:3].mean() * lit, e[3], (w[list(i)] * q).sum(), lit))
     return np.mean(out, 0), len(out)
 def match(a, b):
-    """chỉnh màu, AO, tip của bản xa b cho bằng bản gần a khi nhìn thật (đổi LOD không nháy)"""
+    """adjusts colour, AO and tip of the distant version b to equal the near version a as really seen (changing LOD does not flicker)"""
     for _ in range(3):
         (la, aa, ta, _), na = seen(a); (lb, ab, tb, _), nb = seen(b); c = get_attr(b, 'Col'); mt = get_attr(b, '_MAT'); c[:, 3] = np.clip(c[:, 3] * np.clip(aa / ab, 0.6, 1.7), 0, 1); g = np.clip(la / lb * (0.15 + 0.85 * ab) / (0.15 + 0.85 * aa), 0.7, 1.5); c[:, :3] = np.clip(c[:, :3] * g, 0, 1); put_attr(b, 'Col', c)
         if ta > 0.02 and tb > 1e-3: mt[:, 3] = np.clip(mt[:, 3] * np.clip(ta / tb, 0.5, 2.0), 0, 1); put_attr(b, '_MAT', mt)
     return nb / na
 
 def fib(n, ymin=-1.0, rng=None, jit=0.0):
-    """n hướng rải đều trên phần cầu y>=ymin"""
+    """n directions spread evenly over the part of the sphere with y>=ymin"""
     i = np.arange(n) + 0.5; y = 1 - i / n * (1 - ymin); a = i * GOLD; r = np.sqrt(np.maximum(0, 1 - y * y)); D = np.stack([r * np.cos(a), y, r * np.sin(a)], -1)
     if rng is not None and jit: D = unit(D + rng.normal(size=D.shape) * jit * np.sqrt(2 * np.pi * (1 - ymin) / n))
     return D
 
 def dome(n, ymin):
-    """lưới tam giác đều trên cầu đơn vị, bỏ phần dưới ymin -> (hướng, mặt)"""
+    """an even triangle mesh on the unit sphere without the part below ymin -> (directions, faces)"""
     D = fib(int(n * 2 / (1 - ymin)), -1.0); bm = bmesh.new(); [bm.verts.new(p) for p in D]; bm.verts.ensure_lookup_table(); r = bmesh.ops.convex_hull(bm, input=bm.verts[:]); bm.verts.index_update()
     F = []
     for f in bm.faces:
@@ -140,7 +140,7 @@ def dome(n, ymin):
     bm.free(); used = sorted({k for f in F for k in f}); mp = {k: j for j, k in enumerate(used)}; Q = D[used].copy(); lo = Q[:, 1] < ymin; r = np.sqrt(1 - ymin * ymin); Q[lo, 0] *= r / np.hypot(Q[lo, 0], Q[lo, 2]); Q[lo, 2] = np.sign(Q[lo, 2]) * np.sqrt(np.maximum(0, r * r - Q[lo, 0] ** 2)); Q[lo, 1] = ymin; return Q, [tuple(mp[k] for k in f) for f in F]
 
 def sdf_mesh(fn, lo, hi, vox, target):
-    """khối đặc theo hàm khoảng cách fn(P)->(N,) (âm = bên trong) -> lưới tam giác gọn (openvdb + decimate)"""
+    """a solid from the distance function fn(P)->(N,) (negative = inside) -> a compact triangle mesh (openvdb + decimate)"""
     lo, hi = np.array(lo, float), np.array(hi, float); n = np.ceil((hi - lo) / vox).astype(int) + 1; ax = [lo[i] + np.arange(n[i]) * vox for i in range(3)]; P = np.stack(np.meshgrid(*ax, indexing='ij'), -1).reshape(-1, 3); g = vdb.FloatGrid(1.0); g.copyFromArray(fn(P).reshape(n).astype(np.float32)); V, T, Q = g.convertToPolygons(0.0, 0.0); V = V * vox + lo
     F = [tuple(t) for t in T] + [tuple(q) for q in Q]; o = mesh_obj('sdf', V, F); c = to_g(np.array([f.center for f in o.data.polygons])); nn = to_g(np.array([f.normal for f in o.data.polygons]))
     if (fn(c + nn * vox * 0.5) - fn(c - nn * vox * 0.5)).mean() < 0: o.data.flip_normals()
@@ -150,7 +150,7 @@ def smax(a, b, k): return -smin(-a, -b, k)
 def capsule(P, a, b, ra, rb): a, b = np.asarray(a, float), np.asarray(b, float); d = b - a; t = np.clip((P - a) @ d / (d @ d), 0, 1); return np.linalg.norm(P - a - t[:, None] * d, axis=1) - (ra + (rb - ra) * t)
 def ellip(P, c, r): q = (P - np.asarray(c)) / np.asarray(r); k = np.linalg.norm(q, axis=1); return (k - 1) * np.min(r) * 0.9
 
-# ---------------------------------------------------------------- 1. san hô sừng hươu
+# ---------------------------------------------------------------- 1. staghorn coral
 def staghorn(v, lod):
     rng = np.random.default_rng(100 + v); m = Mesh()
     W, H, n0, r_root, up, gap = [(0.49, 0.58, 10, 0.12, 0.13, 0.046), (0.54, 0.44, 11, 0.17, 0.07, 0.047), (0.42, 0.66, 9, 0.10, 0.20, 0.046)][v]
@@ -185,7 +185,7 @@ def staghorn(v, lod):
         if lod: s = np.array([0, L * 0.80]); seg = 3; r = np.array([r0 * 1.30, max(r0 * 0.75, 0.0095)]); ap = L * 0.2
         q = resample(P, s); tip = np.append(smooth(0.034, 0.002, L - s), 1.0); y = np.append(q[:, 1], P[-1, 1]); tip[-2] = max(tip[-2], 0.25)
         m.tube(q, r, seg, apex=ap, phase=rng.random() * 6, jit=0 if lod else 0.06, rng=rng, tip=tip, grey=(0.60 + 0.24 * smooth(0.0, 0.34, y)) * (1 - tip) + 1.0 * tip, tr=0.05 + 0.25 * tip, rough=0.85)
-    if not lod:  # núm san hô con mọc xoắn quanh cành: phá dáng ống trơn
+    if not lod:  # small coral cups spiralling around the branch: they break up the smooth tube
         cand = []
         for P, L, lev in big:
             s = 0.03 if lev else 0.10; k = int(rng.integers(0, 9))
@@ -196,11 +196,11 @@ def staghorn(v, lod):
             tp = float(smooth(0.05, 0.0, L - s)); g = float(0.68 + 0.18 * smooth(0, 0.35, q[0, 1])); m.cone(q[0] + o * r * 0.5, d, r * 0.5 + rng.uniform(0.011, 0.021), rng.uniform(0.0062, 0.0085), phase=rng.random() * 6, tip=(tp * 0.6, 0.25 + 0.65 * tp), grey=(g, 1.0), tr=0.15, rough=0.85)
     return m
 
-# ---------------------------------------------------------------- 2. san hô bàn
+# ---------------------------------------------------------------- 2. table coral
 def table(v, lod):
     rng = np.random.default_rng(200 + v); m = Mesh()
     def deck(c, R, h, tl, notch, nf, nr, cols):
-        """một mặt bàn: chân + mặt dưới + mặt trên (một ống liền), rồi phủ ngón nhỏ dựng đứng; mép tua như ren"""
+        """one table: stalk + underside + top (one continuous tube), then covered with small upright fingers; the edge is fringed like lace"""
         w = waves(rng, (2, 3, 5, 7, 11), 0.055); un = waves(rng, (2, 3, 4), 0.032); q_ = (R / 0.8) ** 0.5
         def out(a):
             r = R * (1 + w(a))
@@ -223,9 +223,9 @@ def table(v, lod):
     else: deck(np.array([0.10, 0, 0.0]), 0.62, 0.26, (-0.06, 0.07), [(2.6, 0.3, 0.35)], *((84, 28, 14) if lod else (1010, 130, 28))); deck(np.array([-0.30, 0.0, 0.10]), 0.44, 0.45, (0.10, 0.04), [], *((46, 20, 10) if lod else (520, 90, 20)))
     return m
 
-# ---------------------------------------------------------------- 3. san hô não
+# ---------------------------------------------------------------- 3. brain coral
 def lobes(D, O, L, k):
-    """tia từ O theo hướng D gặp mặt ngoài của nhóm cầu L [(tâm, bk)], nối mềm hệ số k (to = khe sắc)"""
+    """a ray from O along D meets the outer surface of the group of spheres L [(centre, radius)], softly joined by the factor k (large = sharp gaps)"""
     T = []
     for c, r in L: q = np.asarray(c, float) - O; b = D @ q; d = b * b - q @ q + r * r; T.append(np.where(d > 0, b + np.sqrt(np.maximum(d, 0)), 0.0))
     T = np.array(T); mx = T.max(0); return mx + np.log(np.exp(k * (T - mx)).sum(0)) / k
@@ -241,10 +241,10 @@ def brain(v, lod):
     r = lobes(D, O, L, k); P = O + D * r[:, None]; n1 = fbm(P, 3.2, 3, v + 1); n2 = fbm(P, 9.0, 2, v + 7); P = P + D * ([0.030, 0.042, 0.036][v] * n1 + 0.010 * n2)[:, None]; P[:, 1] = np.where(D[:, 1] < -0.515, -0.04, np.maximum(P[:, 1], -0.03))
     h = P[:, 1]; m.add(P, F, grey=0.60 + 0.30 * smooth(0.02, 0.30, h) + 0.05 * n2, tip=0.45 * smooth(-0.22, 0.32, fbm(P, 2.2, 2, v + 11)) * smooth(0.04, 0.40, h), tr=0.0, rough=0.85); return m
 
-# ---------------------------------------------------------------- 4. san hô súp lơ
+# ---------------------------------------------------------------- 4. cauliflower coral
 def segdist(X, A, B): d = B - A; t = np.clip(((X - A) * d).sum(-1) / ((d * d).sum(-1) + 1e-12), 0, 1); return np.linalg.norm(X - A - t[..., None] * d, axis=-1)
 def finger(v, lod):
-    """núm to đầu tù chen kín mặt vòm. Hạt giống là đoạn ngắn: đoạn 0 -> ngón tròn, đoạn dài -> dải uốn khúc kiểu meandrina"""
+    """large blunt knobs packed over a dome. The seeds are short segments: a segment of 0 -> a round finger, a long one -> a winding ridge like Meandrina"""
     rng = np.random.default_rng(400 + v); m = Mesh(); N, R, hy, hl, K, gap, wmax, deep = [(122, 0.225, 0.93, (0.0, 0.016), 7, 0.0070, 0.0255, 0.62), (156, 0.212, 1.12, (0.0, 0.004), 6, 0.0085, 0.0200, 0.50), (88, 0.230, 0.90, (0.012, 0.036), 9, 0.0075, 0.0230, 0.62)][v]
     U = fib(N, -0.14, rng, [0.18, 0.12, 0.18][v]); wob = fbm(U, 1.5, 2, v + 3); t = np.array([perp(u, rng) for u in U]); h = rng.uniform(*hl, N); P = U * R; A, B = P - t * h[:, None], P + t * h[:, None]; O = np.array([0, 0.012, 0]); D, F = dome(46 if lod else 80, -0.24)
     m.add(D * R * (0.90 if lod else 0.76) * (1 + 0.15 * fbm(D, 1.5, 2, v + 3) * lod)[:, None], F, grey=0.40 if lod else 0.31, rough=0.9); a = np.arange(28) / 28 * 2 * np.pi; T = np.linspace(0.003, 0.075, 37)
@@ -265,9 +265,9 @@ def finger(v, lod):
     for k in range(len(m.V)): m.V[k] = m.V[k] * [1, hy, 1] + O; m.V[k][:, 1] = np.maximum(m.V[k][:, 1], -0.025)
     return m
 
-# ---------------------------------------------------------------- 5. quạt biển
+# ---------------------------------------------------------------- 5. sea fan
 def colonize(rng, A, root, d0, D, di, dk, trunk):
-    """mọc nhánh chiếm chỗ (2D). A: điểm hút. Trả về (nút, cha)"""
+    """branches grow by claiming space (2D). A: attraction points. Returns (nodes, parents)"""
     N = [np.array(root, float)]; par = [-1]
     for _ in range(trunk): N.append(N[-1] + unit(np.array(d0)) * D); par.append(len(N) - 2)
     X = np.array(N); near = np.argmin(((A[:, None] - X[None]) ** 2).sum(-1), 1); dist = np.sqrt(((A - X[near]) ** 2).sum(1)); alive = np.ones(len(A), bool)
@@ -283,7 +283,7 @@ def colonize(rng, A, root, d0, D, di, dk, trunk):
     return np.array(N), np.array(par)
 
 def fan_part(m, rng, outline, box, root, d0, spacing, budget, lod, place, H, tip_r, trunk=4):
-    """một chiếc quạt: rải điểm hút trong outline, mọc mạng nhánh, dựng ống 3 cạnh"""
+    """one fan: scatter attraction points inside outline, grow the network of branches, build 3-sided tubes"""
     m.info.append((outline, root, place)); fat = 1.75; spacing *= 1.38 if lod else 1.0; nx, ny = int((box[1] - box[0]) / spacing), int((box[3] - box[2]) / spacing); gx, gy = np.meshgrid(np.arange(nx), np.arange(ny)); A = np.stack([box[0] + (gx.ravel() + 0.5 * (gy.ravel() % 2)) * spacing, box[2] + gy.ravel() * spacing], -1) + rng.normal(size=(nx * ny, 2)) * spacing * 0.30; A = A[outline(A)]
     N, par = colonize(rng, A, root, d0, spacing * 0.62, spacing * 7, spacing * 0.80, max(trunk, round(0.10 / (spacing * 0.62)))); n = len(N); ch = [[] for _ in range(n)]
     for i in range(1, n): ch[par[i]].append(i)
@@ -299,7 +299,7 @@ def fan_part(m, rng, outline, box, root, d0, spacing, budget, lod, place, H, tip
     for c in chains:
         if c[0] in own and len(c) > (3 if lod else 4): keep.append(c); own.update(c)
     fork = {c[0] for c in keep}; chains = []
-    for c in keep:  # thân to 5 cạnh, phần mảnh 3 cạnh, gối đầu vào nhau
+    for c in keep:  # thick stems have 5 sides, thin parts 3, with their ends overlapping
         k = next((i for i in range(1, len(c)) if r[c[i]] < 0.0100), len(c))
         if lod or r[c[1]] < 0.0125 or k < 3 or len(c) - k < 5: chains.append(c)
         else: chains += [c[:k + 1], c[k - 1:]]
@@ -313,7 +313,7 @@ def fan_part(m, rng, outline, box, root, d0, spacing, budget, lod, place, H, tip
             if K == 1: m.cone(P[0], unit(P[1] - P[0]), apex, rr[0], phase=0.5, tip=(tp[0], 1.0), grey=(0.80, 1.0), sway=(sw[0], sw[1]), tr=(0.35, 0.6), rough=0.8)
             else: m.tube(P[:K], rr[:K], seg, apex=apex, phase=0.5, tip=T(tp), grey=T(0.70 + 0.22 * fine + 0.08 * tp), sway=T(sw), tr=T(0.15 + 0.4 * fine), rough=0.8)
         else: m.tube(P, rr, seg, phase=0.5, tip=0.35 * fine, grey=0.72 + 0.18 * fine, sway=sw, tr=0.10 + 0.4 * fine, rough=0.8)
-    if not lod:  # cầu nối ngắn giữa hai nhánh kề nhau -> mắt lưới
+    if not lod:  # short bridges between neighbouring branches -> the mesh of the fan
         cid = np.full(n, -1)
         for i, c in enumerate(chains): cid[c[1:]] = i
         thin = np.nonzero((leaf < 14) & (cid >= 0) & (deep > 4))[0]; N = S2; pick = rng.permutation(thin); used = np.zeros(n, bool)
@@ -325,43 +325,43 @@ def fan_part(m, rng, outline, box, root, d0, spacing, budget, lod, place, H, tip
 
 def fan(v, lod):
     rng = np.random.default_rng(500 + v); m = Mesh(); w1 = waves(rng, (2, 3, 5, 8), 0.055)
-    if v == 0:  # quạt tròn đầy
+    if v == 0:  # a full round fan
         H = 1.08; C = np.array([0.02, 0.60]); f = lambda A: np.hypot((A[:, 0] - C[0]) / 0.60, (A[:, 1] - C[1]) / 0.50) < 1 + w1(np.arctan2(A[:, 1] - C[1], A[:, 0] - C[0]))
         pl = lambda x, y, dz: np.stack([x, y, 0.16 * x * x - 0.07 * smooth(0.2, 1.1, y) + 0.025 * np.sin(5 * x + 3 * y) + dz], -1); fan_part(m, rng, f, (-0.68, 0.70, 0.08, 1.16), (0.0, -0.05), (0.02, 1), 0.0113, 7800, lod, pl, H, 0.0027)
-    elif v == 1:  # hai thuỳ xẻ, lệch
+    elif v == 1:  # two lobes, uneven
         H = 0.98; f = lambda A: ((np.hypot((A[:, 0] + 0.27) / 0.36, (A[:, 1] - 0.52) / 0.42) < 1 + w1(np.arctan2(A[:, 1] - 0.52, A[:, 0] + 0.27))) | (np.hypot((A[:, 0] - 0.28) / 0.34, (A[:, 1] - 0.47) / 0.36) < 1 + w1(1.7 + np.arctan2(A[:, 1] - 0.47, A[:, 0] - 0.28)))) & (np.abs(A[:, 0] - 0.02 - 0.05 * np.sin(6 * A[:, 1])) > 0.028 * smooth(0.22, 0.6, A[:, 1]))
         pl = lambda x, y, dz: np.stack([x, y, 0.13 * np.abs(x) ** 1.5 * np.sign(x) + 0.05 * np.sin(3 * y + 1) + 0.02 * np.sin(7 * x) + dz], -1); fan_part(m, rng, f, (-0.68, 0.66, 0.08, 1.02), (0.0, -0.05), (0.0, 1), 0.0103, 7800, lod, pl, H, 0.0029)
-    else:  # cao, thưa hơn, có quạt con phía sau
+    else:  # tall and more open, with a smaller fan behind
         H = 1.15; f = lambda A: np.hypot((A[:, 0] + 0.04) / 0.44, (A[:, 1] - 0.62) / 0.53) < 1 + 1.35 * w1(np.arctan2(A[:, 1] - 0.62, A[:, 0] + 0.04)); pl = lambda x, y, dz: np.stack([x + 0.05 * y * y, y, 0.20 * x * x + 0.06 * np.sin(2.4 * y) + 0.02 * np.sin(6 * x + 1) + dz], -1); fan_part(m, rng, f, (-0.56, 0.50, 0.08, 1.22), (0.0, -0.05), (-0.03, 1), 0.0114, 5900, lod, pl, H, 0.0029)
         w2 = waves(rng, (2, 3, 5), 0.06); g = lambda A: np.hypot((A[:, 0] - 0.20) / 0.30, (A[:, 1] - 0.36) / 0.30) < 1 + w2(np.arctan2(A[:, 1] - 0.36, A[:, 0] - 0.2)); c, s = np.cos(0.55), np.sin(0.55); pl2 = lambda x, y, dz: np.stack([x * c + 0.06, y, -x * s - 0.05 + 0.15 * x * x + dz], -1); fan_part(m, rng, g, (-0.14, 0.54, 0.05, 0.70), (0.0, -0.05), (0.35, 1), 0.0122, 2000, lod, pl2, H, 0.0028, trunk=3)
     return m
 
-# ---------------------------------------------------------------- 6. san hô lá / xà lách
+# ---------------------------------------------------------------- 6. leaf / lettuce coral
 def plate(v, lod):
     rng = np.random.default_rng(600 + v); m = Mesh()
     def leaf_attr(vv, Nu, lo=0.62): e = smooth(0.90, 1.0, vv); return dict(tip=np.tile(e, (Nu, 1)), grey=np.tile(lo + 0.22 * smooth(0, 0.9, vv) + 0.14 * e, (Nu, 1)), tr=np.tile(0.05 + 0.5 * smooth(0.6, 1, vv), (Nu, 1)), rough=0.82)
     def shelf(c, a0, span, r0, r1, y0, y1, Nu, Nv, amp, kf, curl):
-        """một tấm xoè quanh tâm c: góc a0 +- span/2, bán kính r0..r1, cao y0..y1, mép lượn sóng"""
+        """one sheet spreading around the centre c: angle a0 +- span/2, radius r0..r1, height y0..y1, wavy edge"""
         u = np.linspace(-1, 1, Nu); vv = np.append(np.linspace(0, 0.90, Nv - 1), 1.0); a = a0 + u * span / 2; w = waves(rng, (kf * 0.8, kf * 1.5, kf * 2.2), 1.0); prof = (1 - np.abs(u) ** 3.2) ** 0.55; G = np.zeros((Nu, Nv, 3)); out = 1 + 0.10 * w(a * 1.3 + 2)
         for j, t in enumerate(vv):
             R = r0 + (r1 - r0) * t * (0.35 + 0.65 * prof) * lerp(1, out, t); y = y0 + (y1 - y0) * t ** curl + amp * w(a) * t ** 2 + 0.02 * np.sin(3 * a + 9 * t) * t; da = 0.10 * w(a + 1.5) * t * t; G[:, j] = np.stack([c[0] + R * np.cos(a + da), np.full(Nu, 0.0) + y + c[1], c[2] + R * np.sin(a + da)], -1)
         th = np.tile(lerp(0.024, 0.0075, vv ** 0.7), (Nu, 1)); m.info.append(('shelf', G)); m.shell(G, th, attr=leaf_attr(vv, Nu))
     def whorl(c, R, h, turns, Nu, Nv, a0, amp):
-        """tấm cuộn xoắn ốc quanh c: trong dựng, ngoài xoè, mép gợn sóng"""
+        """a sheet rolled in a spiral around c: upright inside, spread outside, with a rippled edge"""
         u = np.linspace(0, 1, Nu); th = a0 + u ** 0.62 * turns * 2 * np.pi; vv = np.append(np.linspace(0, 0.90, Nv - 1), 1.0); w = waves(rng, (3.3, 5.3, 7.7), 1.0); w2 = waves(rng, (1.3, 2.9), 1.0); Re = R * lerp(0.30, 1.0, u ** 1.05) * (1 + 0.10 * w2(th + 1)); He = h * lerp(1.0, 0.42, u ** 1.3) + 0.06 * h * w2(th); Rb = R * lerp(0.06, 0.40, u); Hb = lerp(0.12 * h, -0.03, u); G = np.zeros((Nu, Nv, 3)); am = amp * lerp(0.45, 1.0, u)
         for j, t in enumerate(vv): q = t ** 1.9; r = lerp(Rb, Re, lerp(q, t, u)) + am * 0.75 * w(th + 0.8) * t ** 2; y = lerp(Hb, He, lerp(t, 1 - (1 - t) ** 1.7, u)) + am * w(th) * t ** 2.2 - 0.08 * R * u * t ** 6; G[:, j] = np.stack([c[0] + r * np.cos(th), c[1] + y, c[2] + r * np.sin(th)], -1)
         m.info.append(('whorl', G)); m.shell(G, np.tile(lerp(0.020, 0.0075, vv ** 0.7), (Nu, 1)), attr=leaf_attr(vv, Nu))
-    if v == 0:  # cụm ba xoáy + vài tấm xoè sát đất
+    if v == 0:  # a cluster of three whorls + a few sheets spreading near the ground
         L = lod; whorl((-0.06, 0, -0.04), 0.40, 0.37, 2.4, 90 if not L else 30, 6 if not L else 3, 0.4, 0.034); whorl((0.27, 0.0, 0.16), 0.24, 0.23, 1.7, 48 if not L else 15, 5 if not L else 3, 2.2, 0.024); whorl((-0.22, 0.0, 0.28), 0.23, 0.18, 1.6, 44 if not L else 14, 5 if not L else 3, 4.0, 0.024); k = 6
         for i in range(k): a = i * 2 * np.pi / k + 0.5 + rng.normal() * 0.15; shelf((0, 0, 0), a, rng.uniform(1.0, 1.45), 0.13, rng.uniform(0.44, 0.57), -0.03, rng.uniform(0.07, 0.15), 20 if not L else 6, 5 if not L else 3, 0.024, 6, 1.25)
         D, F = dome(60 if not L else 20, -0.1); m.add(D * [0.22, 0.14, 0.22] - [0, 0.02, 0], F, grey=0.5)
-    else:  # bậc thang: nhiều tấm xoè chồng lên nhau quanh một ụ
+    else:  # terraces: many spreading sheets stacked around a mound
         D, F = dome(150 if not lod else 30, -0.15); n = fbm(D, 1.7, 2, 3); m.add(D * [0.25, 0.36, 0.23] * (1 + 0.16 * n)[:, None] - [0, 0.02, 0], F, grey=0.55, rough=0.88); k = 12
         for i in range(k):
             t = i / (k - 1); a = i * 2.15 + rng.normal() * 0.25; y = lerp(0.03, 0.36, t ** 0.9); r1 = lerp(0.56, 0.24, t ** 1.1) * rng.uniform(0.9, 1.1); shelf((0.0, 0, 0.0), a, lerp(1.75, 2.9, t), lerp(0.15, 0.02, t), r1, y - 0.015, y + rng.uniform(0.045, 0.10), 24 if not lod else 7, 5 if not lod else 3, 0.021, 5, 1.6)
     return m
 
-# ---------------------------------------------------------------- 7. bọt biển ống
+# ---------------------------------------------------------------- 7. tube sponge
 def tube(v, lod):
     rng = np.random.default_rng(700 + v); m = Mesh(); n = 9 if v == 0 else 7; seg = (14 if v == 0 else 16) if not lod else 5
     for i in range(n):
@@ -379,12 +379,12 @@ def tube(v, lod):
         V, F = loft(rings, False, True); A = np.array(at); A = np.vstack([np.repeat(A, seg, 0), A[-1]]); A[-1, 0] = 0.35; m.add(V, F, grey=A[:, 0], tip=A[:, 1], sway=A[:, 2], tr=A[:, 3], rough=0.9)
     D, F = dome(70 if not lod else 16, -0.1); m.add(D * [0.17, 0.075, 0.17] * (1 + 0.25 * fbm(D, 2.0, 2, v))[:, None] - [0, 0.02, 0], F, grey=0.6, rough=0.9); return m
 
-# ---------------------------------------------------------------- 8. san hô mềm Dendronephthya
+# ---------------------------------------------------------------- 8. soft coral Dendronephthya
 OCT = np.array([[1, 0, 0], [0, 0, 1], [-1, 0, 0], [0, 0, -1], [0, 1, 0], [0, -1, 0]], float); OCTF = [(1, 0, 4), (2, 1, 4), (3, 2, 4), (0, 3, 4), (0, 1, 5), (1, 2, 5), (2, 3, 5), (3, 0, 5)]
 def bez(a, b, c, n): t = np.linspace(0, 1, n)[:, None]; return (1 - t) ** 2 * np.asarray(a) + 2 * t * (1 - t) * np.asarray(b) + t * t * np.asarray(c)
 def turn(X, d): q = Vector((0, 1, 0)).rotation_difference(Vector(d)); return np.array([q @ Vector(x) for x in X])
 def cells(n, ymin, rng, jit=0.22):
-    """chia mặt cầu thành n ô kiểu tổ ong lệch -> [(hướng tâm ô, các hướng góc ô)] cho phần y > ymin"""
+    """divides a sphere into n cells like an offset honeycomb -> [(direction of the cell centre, directions of the cell corners)] for the part y > ymin"""
     D = fib(n, -1.0, rng, jit); bm = bmesh.new(); vv = [bm.verts.new(p) for p in D]; bmesh.ops.convex_hull(bm, input=vv); out = []; bm.verts.ensure_lookup_table(); bm.verts.index_update()
     for q in bm.verts:
         d = np.array(q.co)
@@ -392,7 +392,7 @@ def cells(n, ymin, rng, jit=0.22):
         C = unit(np.array([np.mean([x.co for x in f.verts], 0) for f in q.link_faces])); e = perp(d); g = np.cross(d, e); out.append((d, C[np.argsort(np.arctan2(C @ g, C @ e))]))
     bm.free(); return out
 def soft(v, lod):
-    """thân mọng -> cành chính -> mỗi cành một bông như súp lơ, mặt bông kín các múi tròn đầu nhạt khe tối"""
+    """a fleshy stem -> main branches -> on each a flower head like a cauliflower, covered with round lobes, pale on top and dark in the gaps"""
     rng = np.random.default_rng(800 + v); m = Mesh(); H = 0.60; sway = lambda y: np.clip(np.asarray(y) / H, 0, 1) ** 1.25
     ctr, rad, nm, gr, tr_top = [(np.array([0.0, 0.29, 0.0]), np.array([0.180, 0.200, 0.180]), 15, 0.078, np.array([0.01, 0.24, 0.0])), (np.array([0.02, 0.26, 0.0]), np.array([0.235, 0.185, 0.100]), 14, 0.074, np.array([0.04, 0.20, 0.01]))][v]
     M = fib(nm, -0.70, rng, 0.16); k = 5 if not lod else 3; T = bez([0, -0.035, 0], [rng.normal() * 0.03, 0.10, 0.02], tr_top, k); r = np.interp(np.linspace(0, 1, k), [0, 0.25, 0.7, 1], [0.066, 0.052, 0.048, 0.036]); y = T[:, 1]
@@ -408,9 +408,9 @@ def soft(v, lod):
             m.add(X, [(b, (b + 1) % k, k) for b in range(k)], nrm=nr, grey=[0.46] * k + [q], tip=[0.05] * k + [0.95 * q], sway=float(sway(g[1] + d[1] * R)), tr=[0.45] * k + [0.75], rough=0.5)
     return m
 
-# ---------------------------------------------------------------- 9. hải quỳ
+# ---------------------------------------------------------------- 9. anemone
 def lathe(m, R, Y, at, cols, cap=True, warp=None):
-    """tròn xoay theo trục y: R[i] (số hoặc mảng theo góc), Y[i]; đi từ ngoài đáy lên rồi vào tâm. at: (grey, tip, sway, tr, rough) từng vòng"""
+    """turned around the y axis: R[i] (a number or an array by angle), Y[i]; goes from the outer base up and then to the centre. at: (grey, tip, sway, tr, rough) per ring"""
     a = np.arange(cols) / cols * 2 * np.pi; V = [np.stack([r * np.cos(a), np.broadcast_to(y, (cols,)), r * np.sin(a)], -1) for r, y in zip(R, Y)]; V = np.concatenate(V); K = len(R); M = cols
     if warp: V = warp(V)
     F = [(i * M + (j + 1) % M, i * M + j, (i + 1) * M + j, (i + 1) * M + (j + 1) % M) for i in range(K - 1) for j in range(M)]; A = np.repeat(np.array(at, float), M, 0)
@@ -431,11 +431,11 @@ def anemone(v, lod):
     if v == 0: m.V = [V * [0.9, 0.96, 0.9] for V in m.V]
     return m
 
-# ---------------------------------------------------------------- 10. san hô da (nấm gấp nếp)
+# ---------------------------------------------------------------- 10. leather coral (a folded mushroom)
 def leather(v, lod):
     rng = np.random.default_rng(1000 + v); m = Mesh()
     def head(c, Rr, hh, kf, am, cols, lean):
-        """một cây nấm: chân bè, mũ dày mép tròn gấp nếp không đều"""
+        """one mushroom: a wide foot, a thick cap with a round edge folded unevenly"""
         a = np.arange(cols) / cols * 2 * np.pi; p = rng.random(4) * 6; w = waves(rng, (1, 2, 3, 5), 0.07); psi = lambda t: kf * t + 1.3 * np.sin(t + p[0]) + 0.9 * np.sin(2 * t + p[1]) + p[2]; fo = np.sin(psi(a)); mod = 0.85 + 0.35 * np.sin(2 * a + p[3]); R, Y, at = [], [], []; sw = lambda y: 0.22 * np.clip(y / 0.3, 0, 1.2) ** 1.5
         for r, y, g in ((0.44, -0.035, 0.60), (0.35, 0.18 * hh, 0.66), (0.31, 0.60 * hh, 0.72)) if not lod else ((0.42, -0.035, 0.60), (0.31, 0.6 * hh, 0.72)): R.append(Rr * r * (1 + w(a))); Y.append(np.full(cols, y)); at.append((g, 0, sw(y), 0.15, 0.6))
         rows = ((0.42, 0.060, 0.70, 0), (0.70, 0.042, 0.70, 0), (0.90, 0.030, 0.74, 0.05), (0.985, 0.020, 0.86, 0.5), (1.0, 0.009, 1.0, 1.0), (0.975, 0.0, 0.98, 0.8), (0.90, 0.0, 0.88, 0.35), (0.76, 0.0, 0.84, 0.2), (0.58, 0.0, 0.80, 0.12), (0.38, 0.0, 0.76, 0.08), (0.18, 0.0, 0.72, 0.05)) if not lod else ((0.55, 0.05, 0.70, 0), (1.0, 0.012, 1.0, 1.0), (0.80, 0.0, 0.86, 0.25), (0.40, 0.0, 0.76, 0.08))
@@ -446,7 +446,7 @@ def leather(v, lod):
     else: head((-0.05, 0, -0.03), 0.200, 0.175, 6, 0.044, 56 if not lod else 18, (-0.12, 0, -0.05)); head((0.125, 0, 0.085), 0.140, 0.085, 4, 0.030, 32 if not lod else 11, (0.35, 0, 0.22))
     return m
 
-# ---------------------------------------------------------------- 11. roi biển
+# ---------------------------------------------------------------- 11. sea whip
 def whip(v, lod):
     rng = np.random.default_rng(1100 + v); m = Mesh(); n = [13, 10][v]; com = np.array([0.10, 0, 0.05]) if v == 0 else np.array([0.42, 0, -0.12])
     for i in range(n):
@@ -455,7 +455,7 @@ def whip(v, lod):
         P = np.array(P); m.info.append(P); K = 14 if not lod else 4; s = np.linspace(0, 0.985, K); y = np.append(s, 1.0); m.tube(resample(P, s * plen(P)), lerp(0.0112, 0.0070, s) * (1.35 if lod else 1), 5 if not lod else 3, apex=0.012, phase=rng.random() * 6, jit=0 if lod else 0.07, rng=rng, grey=0.72 + 0.2 * y, tip=0.15 * y + 0.85 * smooth(0.86, 1, y), sway=y ** 1.3, tr=0.2 + 0.15 * y, rough=0.7)
     D, F = dome(26 if not lod else 9, -0.1); m.add(D * [0.095, 0.045, 0.085] * (1 + 0.3 * fbm(D, 2.0, 2, v))[:, None] - [0, 0.02, 0], F, grey=0.58, rough=0.9); return m
 
-# ---------------------------------------------------------------- 12. bọt biển thùng
+# ---------------------------------------------------------------- 12. barrel sponge
 def barrel(v, lod):
     rng = np.random.default_rng(1200 + v); m = Mesh(); kr = 15; cols = kr * (4 if not lod else 2); a = np.arange(cols) / cols * 2 * np.pi; w = waves(rng, (1, 2, 3, 5), 0.05); ys = np.array([-0.05, 0.03, 0.10, 0.17, 0.24, 0.31, 0.38, 0.45, 0.52, 0.59, 0.66, 0.73, 0.80, 0.86]) if not lod else np.array([-0.05, 0.20, 0.52, 0.85]); R, Y, at = [], [], []
     for y in ys:
@@ -469,11 +469,11 @@ def barrel(v, lod):
     if lod: V = m.V[-1]; k = np.arange(cols * (len(ys) + 1)); q = V[k] * [1, 0, 1]; o = unit(q); tg = np.stack([-o[:, 2], 0 * o[:, 0], o[:, 0]], -1); m.N[-1][k] = unit(o + tg * (np.where(k % cols % 2 == 0, 1, -1) * np.where(k < cols * len(ys), 1.05, 0.4))[:, None] + UP * np.where(k < cols * len(ys), 0.05, 0.8)[:, None])
     return m
 
-# ---------------------------------------------------------------- 13. trai khổng lồ
+# ---------------------------------------------------------------- 13. giant clam
 def clam(v, lod):
     rng = np.random.default_rng(1300 + v); m = Mesh(); Nu, Nv = (46, 8) if not lod else (22, 3); ph = np.linspace(0.035, 0.965, Nu) * np.pi; s = np.array([0.05, 0.24, 0.44, 0.62, 0.78, 0.90, 0.97, 1.0]) if not lod else np.array([0.05, 0.55, 1.0]); K = 5; wv = np.cos(2 * K * (ph - np.pi / 2)) * np.sin(ph) ** 0.5; om = 0.30
     def pt(t, k, off=0.0, up=0.0):
-        """điểm trên vỏ (cạnh k = +1/-1) tại độ xa bản lề t; off dày ra ngoài, up nhô quá mép"""
+        """a point on the shell (side k = +1/-1) at distance t from the hinge; off thickens it outwards, up rises past the edge"""
         b = (0.265 * np.sin(ph) ** 0.72 + 0.026 * k * wv * t ** 3) * t + up; c = 0.118 * np.sin(np.pi * min(1.0, t) ** 0.62) ** 0.9 + 0.012 * t + off; z = k * c + 0.034 * wv * t ** 1.5; z2 = z * np.cos(om) + k * b * np.sin(om); y = b * np.cos(om) - k * z * np.sin(om) * 0.6; return np.stack([0.278 * np.cos(ph) * t ** 0.85, y + 0.012, z2], -1)
     for k in (1, -1):
         G = np.stack([pt(t, k) for t in s], 1); ring = np.where(np.arange(Nv) % 2, 0.06, 0.0); g = np.tile(0.70 + 0.18 * s + ring * (s < 0.95), (Nu, 1)) + 0.06 * wv[:, None] * k * s
@@ -489,7 +489,7 @@ def clam(v, lod):
     for i in range(len(m.V)): V = m.V[i]; c, q = np.cos(0.10), np.sin(0.10); m.V[i] = np.stack([V[:, 0], V[:, 1] * c - V[:, 2] * q - 0.026, V[:, 1] * q + V[:, 2] * c], -1)
     return m
 
-# ---------------------------------------------------------------- 14. đá rạn
+# ---------------------------------------------------------------- 14. reef rock
 def rock(v, lod):
     rng = np.random.default_rng(1400 + v); m = Mesh()
     E, H, lo, hi = [
@@ -509,7 +509,7 @@ def rock(v, lod):
     o = mesh_obj('r', V, F); modifier(o, 'DECIMATE', ratio=min(1, (1980 if not lod else 356) / tris(o)), use_collapse_triangulate=True); V = verts(o).astype(float); N = normals(o); F = [tuple(f.vertices) for f in o.data.polygons]; bpy.data.objects.remove(o)
     p1, p2 = fbm(V, 4.2, 3, v + 20), fbm(V, 11.0, 2, v + 30); m.add(V, F, grey=np.clip(0.74 + 0.20 * p1 + 0.12 * p2, 0.5, 1.0), tip=np.clip(smooth(0.05, 0.32, p1 + 0.35 * p2) * (0.35 + 0.65 * smooth(-0.2, 0.7, N[:, 1])), 0, 0.85), rough=0.92); return m
 
-# ---------------------------------------------------------------- 15. sao biển
+# ---------------------------------------------------------------- 15. starfish
 def star(v, lod):
     rng = np.random.default_rng(1500 + v); m = Mesh(); segs, knobs = [], []; rr = [(0.030, 0.0235, 0.0195, 0.0145, 0.0080), (0.044, 0.034, 0.025, 0.016, 0.007)][v]
     for i in range(5):
@@ -531,7 +531,7 @@ def star(v, lod):
     else: tip = np.maximum(tip, 0.55 * smooth(0.10, 0.45, fbm(V, 38.0, 2, 3)))
     m.add(V, F, grey=0.70 + 0.24 * smooth(0.0, 0.025, h), tip=tip, tr=0.05, rough=0.7); return m
 
-# ---------------------------------------------------------------- 16. cầu gai
+# ---------------------------------------------------------------- 16. sea urchin
 def urchin(v, lod):
     rng = np.random.default_rng(1600 + v); m = Mesh(); c = np.array([0, 0.036, 0]); D, F = dome(64 if not lod else 14, -0.75); m.add(c + D * [0.043, 0.034, 0.043], F, grey=0.62, tr=0, rough=0.55); n = 146 if not lod else 66
     for i, u in enumerate(fib(n, -0.42, rng, 0.25)):
@@ -542,7 +542,7 @@ def urchin(v, lod):
     for k in range(len(m.V)): m.V[k] = m.V[k] - UP * 0.013
     return m
 
-# ---------------------------------------------------------------- 17. cỏ biển
+# ---------------------------------------------------------------- 17. seagrass
 def grass(v, lod):
     rng = np.random.default_rng(1700 + v); m = Mesh(); n = [14, 12][v]; Hm = [0.50, 0.40][v]
     for i in range(n if not lod else [10, 8][v]):
@@ -551,32 +551,32 @@ def grass(v, lod):
         t = np.array([0, 0.28, 0.55, 0.80, 1.0]) if not lod else np.array([0, 1.0]); P = np.array(P); m.info.append(P); P = resample(P, t * L); W = rng.uniform(0.0050, 0.0072) * [1.0, 1.25][v] * (np.interp(t, [0, 0.3, 0.8, 1], [0.75, 1.0, 0.95, 0.35]) if not lod else np.array([1.5, 0.9])); sd = perp(unit(P[-1] - P[0]), rng); m.blade(P, W, sd, grey=0.62 + 0.34 * t, tip=0.8 * smooth(0.55, 1, t), sway=t ** 1.4, tr=0.65 + 0.2 * t, rough=0.5)
     return m
 
-# ---------------------------------------------------------------- danh mục: hàm, số biến thể, AO (tầm, luỹ thừa)
-# ================================================================ ĐỢT 2: loài mới
+# ---------------------------------------------------------------- catalogue: function, number of variants, AO (range, power)
+# ================================================================ SECOND BATCH: new species
 def limbs(P, S, k):
-    """hợp mềm của nhiều đoạn cành S = [(a, b, ra, rb)]; chỉ tính quanh từng đoạn cho nhanh"""
+    """a soft union of many branch segments S = [(a, b, ra, rb)]; computed only around each segment, for speed"""
     d = np.full(len(P), 1.0)
     for a, b, ra, rb in S: a, b = np.asarray(a, float), np.asarray(b, float); e = max(ra, rb) + 3 * k; i = np.nonzero(((P > np.minimum(a, b) - e) & (P < np.maximum(a, b) + e)).all(1))[0]; d[i] = smin(d[i], capsule(P[i], a, b, ra, rb), k)
     return d
 def frame(p, d, side=None):
-    """hàm đưa toạ độ trục đứng (x, y, z) về gốc p, trục y -> d"""
+    """a function that moves coordinates with an upright axis (x, y, z) to the origin p, y axis -> d"""
     n = perp(d) if side is None else unit(side - d * np.dot(side, d)); b = np.cross(n, d); return lambda V: p + V[:, :1] * n + V[:, 1:2] * d + V[:, 2:3] * b
 
-# ---------------------------------------------------------------- 18. san hô bắp cải Turbinaria
+# ---------------------------------------------------------------- 18. cabbage coral Turbinaria
 def cabbage(v, lod):
-    """phiến mỏng cuộn gấp vào nhau, mép lượn viền sáng, khe giữa các phiến tối sâu. v0: hoa hồng xoáy + phiến xoè; v1: vòm phiến gấp khúc"""
+    """thin plates folded into each other, wavy bright edges, deep dark gaps between them. v0: a swirling rose + spreading plates; v1: a dome of folded plates"""
     rng = np.random.default_rng(2000 + v); m = Mesh()
     def put(G, vv, kind, t0=0.022, t1=0.0085):
         Nu = len(G); e = smooth(0.84, 1.0, vv); T = lambda x: np.tile(x, (Nu, 1)); m.info.append((kind, G)); m.shell(G, T(lerp(t0, t1, vv ** 0.7)), rim_u=not lod, attr=dict(tip=T(0.32 * smooth(0.35, 0.92, vv) + 0.68 * e), grey=T(0.60 + 0.24 * smooth(0, 0.9, vv) + 0.14 * e), tr=T(0.05 + 0.45 * smooth(0.55, 1, vv)), rough=0.78))
     rows = lambda Nv: np.append(np.linspace(0, 0.88, Nv - 1) ** 0.85, 1.0) if Nv > 2 else np.array([0.0, 1.0])
     def scroll(c, O, R, om, amp, cur, q0, flare, Nu, Nv):
-        """một phiến: mép là đường uốn lượn trên mặt vòm (tâm O, bán kính R) quanh hướng c, thu dần vào lõi"""
+        """one plate: its edge is a winding line on a dome (centre O, radius R) around the direction c, narrowing towards the core"""
         t = perp(c, rng); b = np.cross(c, t); b = b if b[1] <= 0 else -b; u = np.sin(np.linspace(-1, 1, Nu) * np.pi / 2) if Nu > 4 else np.linspace(-1, 1, Nu); vv = rows(Nv); k1, k2 = rng.uniform(0.6, 1.0), rng.uniform(1.2, 1.9); w = rng.random(4) * 6.28; G = np.zeros((Nu, Nv, 3)); top = R * (1 + 0.16 * fbm(c[None], 1.7, 2, v + 3)[0]) * rng.uniform(0.93, 1.07)
         for j, q in enumerate(vv):
             a = om * u * lerp(0.45, 1, q ** 1.1); o = (amp * np.sin(np.pi * k1 * u + w[0]) + cur * (u * u - 0.35)) * lerp(0.40, 1, q ** 1.2) + 0.050 * np.sin(np.pi * k2 * u + w[1]) * q ** 2 + flare * q ** 3; D = unit(c + t * a[:, None] + b * o[:, None]); r = lerp(q0, 1, (q * (1 - 0.62 * np.abs(u) ** 3.4)) ** 0.9) * (1 + 0.055 * np.sin(np.pi * k2 * 0.8 * u + w[2]) * q); G[:, j] = O + D * top * r[:, None]
         G[..., 1] = np.maximum(G[..., 1], -0.045); put(G, vv, 'frond')
     def rose(c, R, h, turns, Nu, Nv, a0, amp):
-        """tấm cuộn xoắn ốc: trong dựng đứng, ngoài xoè, mép gợn hai tầng sóng"""
+        """a sheet rolled in a spiral: upright inside, spread outside, with two sizes of waves along the edge"""
         u = np.linspace(0, 1, Nu); th = a0 + u ** 0.66 * turns * 2 * np.pi; vv = rows(Nv); w, w2 = waves(rng, (2.7, 4.3, 7.4), 1.15), waves(rng, (1.3, 2.7), 1.0); Re = R * lerp(0.12, 1.0, u ** 0.95) * (1 + 0.13 * w2(th)); He = h * (1 - 0.66 * u ** 1.5) * (1 + 0.10 * w2(th + 2)); Rb = R * lerp(0.04, 0.50, u); Hb = lerp(0.10 * h, -0.045, smooth(0, 0.5, u)); am = amp * lerp(0.5, 1.0, u); G = np.zeros((Nu, Nv, 3))
         for j, q in enumerate(vv): r = lerp(Rb, Re, lerp(q ** 2.0, q, u)) + am * 0.8 * w(th + 0.9) * q ** 2; y = lerp(Hb, He, lerp(q, 1 - (1 - q) ** 1.8, u)) + am * w(th) * q ** 2.2; G[:, j] = np.stack([c[0] + r * np.cos(th), c[1] + y, c[2] + r * np.sin(th)], -1)
         put(G, vv, 'rose')
@@ -590,9 +590,9 @@ def cabbage(v, lod):
         D, F = dome(80 if not L else 20, -0.1); m.add(D * [0.30, 0.27, 0.28] - [0, 0.03, 0], F, grey=0.42, rough=0.9)
     return m
 
-# ---------------------------------------------------------------- 19. san hô cột Porites cylindrica / Goniopora
+# ---------------------------------------------------------------- 19. finger coral Porites cylindrica / Goniopora
 def pillar(v, lod):
-    """v0: bụi ngón tròn đầu, chẻ nhánh; v1: cụm cột to đứng, lồi lõm, chung một gốc"""
+    """v0: a bush of round-tipped branching fingers; v1: a cluster of large upright columns, uneven, on one base"""
     rng = np.random.default_rng(2100 + v); m = Mesh(); S, W, tipP = [], [], []
     if v == 0:
         U = fib(64, 0.15, rng, 0.36); T = (U * [1, 0.72, 1] + UP * 0.28) * np.array([0.40, 0.48, 0.38]) * rng.uniform(0.82, 1.05, len(U))[:, None]; lab, _ = kmeans(T, 21)
@@ -618,9 +618,9 @@ def pillar(v, lod):
     for f in F: q = np.cross(V[f[1]] - V[f[0]], V[f[2]] - V[f[0]]); N[list(f)] += q
     N = unit(N); V = V + N * ((0.0042 * fbm(V, 24.0, 2, v) + 0.0030 * fbm(V, 60.0, 1, v + 4)) if v == 0 else (0.016 * fbm(V, 8.0, 2, v) + 0.010 * fbm(V, 22.0, 2, v + 4)))[:, None]; o = mesh_obj('p', V, F); modifier(o, 'DECIMATE', ratio=min(1, ((6600, 5200)[v] if not lod else 840) / tris(o)), use_collapse_triangulate=True); V = verts(o).astype(float); F = [tuple(f.vertices) for f in o.data.polygons]; bpy.data.objects.remove(o); m.add(V, F, **dress(V)); return m
 
-# ---------------------------------------------------------------- 20. san hô roi bụi / cây nến (Eunicea, Plexaurella)
+# ---------------------------------------------------------------- 20. bushy sea rods / candelabra (Eunicea, Plexaurella)
 def gorgon(v, lod):
-    """que mập đầu tròn: toả ngang sát gốc rồi vểnh dựng lên như giá nến; polyp lông tơ phủ kín"""
+    """thick round-tipped rods: they spread out near the base and then turn up like a candelabra; covered with downy polyps"""
     rng = np.random.default_rng(2200 + v); m = Mesh(); W, H, Dz, gap, r0, up, n0 = [(0.52, 0.80, 0.20, 0.088, 0.0135, 0.070, 5), (0.36, 1.12, 0.24, 0.125, 0.0195, 0.085, 4)][v]; occ, axes = [], []
     env = lambda p: (p[0] / W) ** 2 + (p[2] / Dz) ** 2 + (max(p[1], 0) / H) ** 2.4
     def grow(p, d, lev, cut):
@@ -642,16 +642,16 @@ def gorgon(v, lod):
     for P, lev in axes:
         L = plen(P); r1 = r0 * rng.uniform(0.92, 1.08); th = lambda s: r1 * (1 + 0.55 * np.clip(1 - s / 0.10, 0, 1) * (lev == 0) + 0.06 * smooth(0.5, 1, s / L)); s = np.append(np.linspace(0, L - r1 * 0.75, max(3, round(L / (0.074 if not lod else 0.21)) + 1)), L) if not lod else np.array([0, 0.36, 0.72, 0.985]) * L; r = th(s) * ((1.32, 1.14)[v] if lod else 1); r[-1] *= 0.62 if not lod else 0.9; Q = resample(P, s); y = np.append(Q[:, 1], Q[-1, 1]); h = np.append(s / L, 1.0); m.tube(Q, r, 6 if not lod else 3 + v, apex=r1 * 0.30 if not lod else 0.014, phase=rng.random() * 6, jit=0 if lod else 0.07, rng=rng, grey=0.66 + 0.22 * h, tip=0.18 * h + 0.82 * smooth(0.60, 1.0, h), sway=sw(y), tr=0.12 + 0.2 * h, rough=0.85); body.append((P, L, th))
     D, F = dome(30 if not lod else 9, -0.1); m.add(D * [0.075, 0.040, 0.062] * (1 + 0.3 * fbm(D, 2.0, 2, v))[:, None] - [0, 0.022, 0], F, grey=0.55, rough=0.9)
-    if not lod:  # polyp thò ra như lông tơ
+    if not lod:  # polyps sticking out like down
         n = max(0, 7000 - m.tris()) // 3; tot = sum(L for _, L, _ in body); k = 0
         for P, L, th in body:
             c = max(1, int(n * L / tot)); s = (np.arange(c) + 0.5) / c * (L - 0.012) + 0.010; Q = resample(P, s); T = unit(resample(P, np.minimum(s + 0.01, L)) - resample(P, np.maximum(s - 0.01, 0)))
             for q, t, si in zip(Q, T, s): a = k * GOLD; k += 1; e = perp(t); o = np.cos(a) * e + np.sin(a) * np.cross(t, e); h = si / L; g = float(0.80 + 0.18 * h); w = float(0.22 + 0.18 * h + 0.60 * smooth(0.60, 1.0, h)); z = float(sw(q[1])); m.cone(q + o * th(si) * 0.70, unit(o + t * 0.40), th(si) * 0.30 + rng.uniform(0.0030, 0.0052), 0.0070, phase=rng.random() * 6, grey=(g, 1.0), tip=(w, min(1, w + 0.3)), sway=(z, z), tr=(0.2, 0.45), rough=0.8)
     return m
 
-# ---------------------------------------------------------------- 21. san hô mặt trời Tubastraea
+# ---------------------------------------------------------------- 21. sun coral Tubastraea
 def cup(v, lod):
-    """chùm đài ống cam trên ụ tròn. v0: khép, thấy miệng đài lõm; v1: nở, mỗi đài một chùm tua vàng"""
+    """clusters of orange cups on a round mound. v0: closed, showing the hollow mouths; v1: open, each cup with a bunch of yellow tentacles"""
     rng = np.random.default_rng(2300 + v); m = Mesh(); N = [48, 32][v]; E = np.array([0.150, 0.112, 0.140]) * [1.0, 0.88][v]; D, F = dome(90 if not lod else 26, -0.1); m.add(D * E * (1 + 0.13 * fbm(D, 2.2, 2, v))[:, None] - [0, 0.018, 0], F, grey=0.55, rough=0.85); U = fib(N, -0.10, rng, 0.13)
     for i, u in enumerate(U):
         d = unit(u + UP * 0.16 + rng.normal(size=3) * 0.07); q = u * E * 0.80; L = [0.050, 0.046][v] + [0.034, 0.040][v] * rng.uniform(0.2, 1.25) * (0.75 + 0.35 * u[1]); R = [0.0300, 0.0225][v] * rng.uniform(0.76, 1.14); seg = ([12, 6][v]) if not lod else [6, 4][v]; a = np.arange(seg) / seg * 2 * np.pi + rng.random() * 6; n = perp(d); b = np.cross(d, n); el = rng.uniform(0.86, 1.0); m.info.append((q, d, L, R))
@@ -668,18 +668,18 @@ def cup(v, lod):
                 e = unit(dt + d * rng.uniform(0.25, 0.85) + rng.normal(size=3) * 0.10); p1 = p0 + dt * l * 0.52; m.tube(np.array([p0, p1, p1 + e * l * 0.40]), [0.0060, 0.0062, 0.0046], 3, apex=0.0052, phase=x, grey=np.array([0.76, 0.92, 1.0, 1.0]), tip=np.array([0.50, 0.80, 1.0, 1.0]), tr=np.array([0.25, 0.45, 0.6, 0.6]), sway=np.array([0, 0.02, 0.05, 0.05]), rough=0.6)
     return m
 
-# ---------------------------------------------------------------- 22. san hô nấm Fungia
+# ---------------------------------------------------------------- 22. mushroom coral Fungia
 def mushroom(v, lod):
-    """đĩa bầu dục phồng, gờ mỏng toả tia từ khe miệng ở giữa ra mép"""
+    """a domed oval disc with thin ridges running from the mouth in the middle to the edge"""
     rng = np.random.default_rng(2400 + v); m = Mesh(); C = 224 if not lod else 44; a = np.arange(C) / C * 2 * np.pi; k = np.arange(C); wb = waves(rng, (2, 3, 5), 0.030)(a); R = 0.205 * (1 + wb); H = 0.058; rs = (0.985, 0.90, 0.75, 0.57, 0.38, 0.21, 0.075, 0.022) if not lod else (0.96, 0.62, 0.20); sg = 0.036 * np.clip(np.cos(a) * 1.3, -1, 1)
     hg = np.array([1.0, 0, 0.50, 0, 0.78, 0, 0.50, 0])[k % 8] if not lod else np.where(k % 2 == 0, 0.62, 0.0); r0 = np.array([0.0, 0, 0.42, 0, 0.16, 0, 0.42, 0])[k % 8] if not lod else 0.0 * a; dm = lambda r: H * np.clip(1 - r ** 2.3, 0, 1) ** 0.80; rows, Y, g, w = [(0.60 * R, 0), (0.95 * R, 0)], [np.full(C, -0.022), 0.006 + 0.08 * wb], [np.full(C, 0.5), np.full(C, 0.55)], [np.zeros(C), np.zeros(C)]
     for r in rs:
         rg = hg * smooth(r0 - 0.10, r0 + 0.10, r); am = 0.0098 * smooth(0.0, 0.09, r) * (0.75 + 0.25 * rng.uniform(0.6, 1.4, C)); rows.append((r * R * (1 + 0.016 * rg * (r > 0.9)), (1 - r) * sg)); Y.append(0.016 + dm(r) + am * (rg - 0.40) + 0.12 * wb * r ** 3 - 0.022 * smooth(0.070, 0.01, r)); t = smooth(0.02, 0.14, r); g.append(0.52 + (0.46 if not lod else 0.34) * rg * t + 0.12 * (1 - t) + 0.10 * lod); w.append(np.clip(0.04 + 0.94 * rg * smooth(0.03, 0.26, r), 0, 1))
     V = np.concatenate([np.stack([r * np.cos(a) + x, np.broadcast_to(y, (C,)), r * np.sin(a) * 0.88], -1) for (r, x), y in zip(rows, Y)]); lathe(m, [1.0] * len(rows), [0.0] * len(rows), [(0.7, 0, 0, 0.10, 0.75)] * len(rows), C); q = m.V[-1]; q[:-1] = V; q[-1] = V[-C:].mean(0) - UP * 0.004; ct = np.radians(7); m.V[-1] = np.stack([q[:, 0], q[:, 1] * np.cos(ct) - q[:, 2] * np.sin(ct), q[:, 1] * np.sin(ct) + q[:, 2] * np.cos(ct)], -1); A = m.A[-1]; A[:-1, 0] = np.concatenate(g); A[:-1, 1] = np.concatenate(w); A[-1, :2] = 0.42, 0.0; return m
 
-# ---------------------------------------------------------------- 23. giun cây thông Spirobranchus
+# ---------------------------------------------------------------- 23. Christmas tree worm Spirobranchus
 def xmas(v, lod):
-    """cặp xoắn ốc lông vũ như hai cây thông tí hon, cao ~6 cm: mỗi cây là một ren vít đặc, tầng loe lên, mép răng. v1: một cặp lớn, một cặp nhỏ bên cạnh"""
+    """a pair of feathery spirals like two tiny pine trees, ~6 cm tall: each is a solid screw thread with flaring tiers and toothed edges. v1: a large pair with a small pair beside it"""
     rng = np.random.default_rng(2500 + v); m = Mesh(); sets = [[((0, 0, 0), 0.2, 0.054, 0.0195, 5.6)], [((-0.012, 0, 0), 0.5, 0.058, 0.0170, 6.2), ((0.036, 0, 0.018), 2.0, 0.036, 0.0122, 4.6)]][v]
     def crown(p, d, H, R, turns, per, hd, ph):
         to = frame(p, d); K = int(round(turns * per)); g = np.linspace(0, 1, 801); rad = lambda t: R * (1 - t) ** 0.82 + 0.0018; q = np.append(0, np.cumsum(np.sqrt(rad(g[1:])))); t = np.interp(np.linspace(0, q[-1], K + 1), q, g); n = K + 1; od = np.arange(n) % 2 == 0; th = hd * 2 * np.pi * turns * t + ph; pit = 0.84 * H / turns; y = H * 0.13 + 0.84 * H * t; ro = rad(t) * np.where(od, 1.0, 0.76 if not lod else 0.90) * np.minimum(1, 0.55 + t * turns * 1.1); core = lambda t: 0.0010 + 0.15 * rad(np.clip(t, 0, 1))
@@ -698,9 +698,9 @@ def xmas(v, lod):
         q = c + np.cross(e, UP) * 0.006 * kt; m.cone(q + UP * 0.002 * kt, unit(UP + np.cross(e, UP) * 0.6), 0.013 * kt, 0.0030 * kt, seg=4 if not lod else 3, grey=(0.7, 0.95), tip=(0.2, 0.9), rough=0.6)
     return m
 
-# ---------------------------------------------------------------- 24. hải miên bình hoa Callyspongia / tai voi Ianthella
+# ---------------------------------------------------------------- 24. vase sponge Callyspongia / elephant ear Ianthella
 def vase(v, lod):
-    """v0: ba bình loe miệng, vỏ nhăn nhúm gờ lõm; v1: mấy tấm tai mỏng thuỳ lượn, gân toả tia"""
+    """v0: three flared vases with wrinkled, ridged walls; v1: a few thin ear-shaped sheets with wavy lobes and spreading veins"""
     rng = np.random.default_rng(2600 + v); m = Mesh()
     if v == 0:
         for i, (x, z, H, R, le) in enumerate([(0.0, -0.03, 0.74, 0.165, (0.03, -0.07)), (0.12, 0.045, 0.52, 0.130, (0.23, 0.08)), (-0.105, 0.055, 0.36, 0.105, (-0.19, 0.12))]):
@@ -716,15 +716,15 @@ def vase(v, lod):
         ca, sa = np.cos(az), np.sin(az); G = np.stack([G[..., 0] * ca + G[..., 2] * sa + px, G[..., 1], -G[..., 0] * sa + G[..., 2] * ca + pz], -1); e = smooth(0.90, 1.0, vv); T = lambda x: np.tile(x, (Nu, 1)); m.info.append(G); m.shell(G, T(lerp(0.024, 0.0090, vv ** 0.6)), attr=dict(tip=T(0.30 * smooth(0.2, 0.9, vv) + 0.70 * e), grey=T(0.64 + 0.22 * smooth(0, 0.9, vv) + 0.10 * e) + 0.055 * rib[:, None], tr=T(0.20 + 0.42 * smooth(0.1, 0.9, vv)), sway=T(0.12 * vv ** 1.6), rough=0.8))
     D, F = dome(36 if not lod else 12, -0.1); m.add(D * [0.13, 0.055, 0.12] * (1 + 0.25 * fbm(D, 2.0, 2, 3))[:, None] - [0, 0.025, 0], F, grey=0.58, rough=0.9); return m
 
-# ---------------------------------------------------------------- 25. rong mơ Sargassum
+# ---------------------------------------------------------------- 25. sargassum weed
 def sargas(v, lod):
-    """thân dẻo cao 1,2 m, nhánh so le, lá mác gập sống, phao khí tròn ở nách lá. v0: cao mảnh nhiều phao; v1: bụi rậm lá to"""
+    """flexible stems 1.2 m tall, alternating branches, lance-shaped leaves folded along the midrib, round gas floats at the base of the leaves. v0: tall and thin with many floats; v1: a thick bush with large leaves"""
     rng = np.random.default_rng(2700 + v); m = Mesh(); H = 1.2; n = [5, 6][v]; sw = lambda y: np.clip(np.asarray(y, float) / H, 0, 1.05) ** 1.35 / 1.07; com = np.array([[0.10, 0, 0.04], [0.05, 0, -0.08]][v]); kids = []
     def kite(p, d, side, L, W, w0, fold=0.35):
-        """lá mác: 4 tam giác, gập nhẹ theo sống lá"""
+        """a lance-shaped leaf: 4 triangles, slightly folded along the midrib"""
         nn = np.cross(side, d); md = p + d * L * 0.42; V = np.array([p, md - side * W + nn * W * fold, md + side * W + nn * W * fold, p + d * L - nn * L * 0.06]); y = V[:, 1]; k = len(m.V); two(m, V, [(0, 2, 3), (0, 3, 1)]); A = m.A[-1]; t = np.tile([0.0, 0.5, 0.5, 1.0], 2); A[:, 0] = 0.76 + 0.22 * t; A[:, 1] = np.clip(w0 + 0.28 * t, 0, 1); A[:, 2] = sw(np.tile(y, 2)); A[:, 3] = 0.30 + 0.25 * t; A[:, 4] = 0.6
     def lance(p, d, side, L, W, w0):
-        """lá mác gần: 8 tam giác, thon hai đầu, cong ngửa, gợn"""
+        """a lance-shaped leaf up close: 8 triangles, tapered at both ends, bent back, rippled"""
         nn = np.cross(side, d); c = rng.uniform(-0.10, 0.16) * L; tw = rng.normal() * 0.25; f = lambda q, wd, s_: p + d * L * q + nn * (c * q * q + 0.30 * W * abs(s_)) + (side + nn * tw * q) * wd * s_; V = np.array([p, f(0.30, W, -1), f(0.30, W, 1), f(0.68, W * 0.80, -1), f(0.68, W * 0.80, 1), f(1.0, 0, 0)]); two(m, V, [(0, 2, 1), (1, 2, 4, 3), (3, 4, 5)]); A = m.A[-1]; t = np.tile([0.0, 0.35, 0.35, 0.75, 0.75, 1.0], 2); A[:, 0] = 0.76 + 0.22 * t; A[:, 1] = np.clip(w0 + 0.30 * t, 0, 1); A[:, 2] = sw(np.tile(V[:, 1], 2)); A[:, 3] = 0.30 + 0.25 * t; A[:, 4] = 0.6
     for i in range(n):
         q = np.sqrt((i + 0.2) / n); a = i * GOLD + v; o = np.array([np.cos(a), 0, np.sin(a)]); L = 1.24 * ([1.0, 0.92, 0.78, 0.86, 0.66, 0.72][i]); d = unit(UP + o * [0.32, 0.38][v] * q + com * 0.3); P = [o * 0.030 * q - UP * 0.05]; c = perp(d, rng); ph = rng.random() * 6
@@ -756,11 +756,11 @@ TYPES = {
     'cabbage': (cabbage, 2, 0.20, 1.1), 'pillar': (pillar, 2, 0.20, 1.1), 'gorgon': (gorgon, 2, 0.14, 1.0), 'cup': (cup, 2, 0.06, 0.95), 'mushroom': (mushroom, 1, 0.08, 1.0), 'xmas': (xmas, 2, 0.020, 1.0), 'vase': (vase, 2, 0.34, 1.0), 'sargas': (sargas, 2, 0.12, 1.0),
 }
 
-# ---------------------------------------------------------------- bản rất xa (lod2): tối đa 90 tam giác, hiện khi cây cao chưa tới ~25 điểm ảnh
-# Mỗi loại một cách gom khối riêng; độ mập f(fat) do máy tự dò cho diện tích che khớp lod1; màu gốc, màu ngọn, AO cân theo đúng shade() của game.
+# ---------------------------------------------------------------- very distant version (lod2): at most 90 triangles, shown when the coral is less than ~25 pixels tall
+# Each kind has its own way of simplifying the shape; the thickness f(fat) is searched automatically so that the area it covers matches lod1; base colour, tip colour and AO are balanced with the game's own shade().
 EYES = [(k * 0.5236 + 0.13, (0.08, 0.27, 0.60)[k % 3]) for k in range(12)]
 class Glance:
-    """nhìn vật từ 12 phía (bỏ mặt sau như game), nhớ điểm nào của tam giác nào lọt vào mắt -> đo diện tích che và cộng màu"""
+    """looks at the object from 12 sides (without back faces, like the game), remembers which points of which triangles are seen -> measures the covered area and adds up the colours"""
     def __init__(g, ob, C, R, n=84):
         me = ob.data; me.calc_loop_triangles(); k = len(me.vertices); a = np.zeros(k * 3, np.float32); me.vertices.foreach_get('co', a); A = a.reshape(-1, 3).astype(float); t = np.zeros(len(me.loop_triangles) * 3, np.int32); me.loop_triangles.foreach_get('vertices', t); T = t.reshape(-1, 3)
         q = np.zeros(len(me.loops) * 3, np.float32); me.corner_normals.foreach_get('vector', q); vi = np.zeros(len(me.loops), np.int32); me.loops.foreach_get('vertex_index', vi); LN = np.zeros((k, 3)); LN[vi] = q.reshape(-1, 3)
@@ -775,7 +775,7 @@ class Glance:
             if H: H = T[np.array(H)]; P = np.array(P); a, b, c = A[H[:, 0]], A[H[:, 1]], A[H[:, 2]]; N = np.cross(b - a, c - a); m = (N * N).sum(1) + 1e-30; w1 = (np.cross(c - b, P - b) * N).sum(1) / m; w2 = (np.cross(a - c, P - c) * N).sum(1) / m; I.append(H); G.append(np.full(len(H), e_ % 3)); B.append(np.clip(np.stack([w1, w2, 1 - w1 - w2], -1), 0, 1))
         g.i, g.b, g.v = np.concatenate(I), np.concatenate(B), np.concatenate(G); g.cov = np.array([x.mean() for x in g.img]) * 4 * R * R; N = unit((LN[g.i] * g.b[..., None]).sum(1)); g.sun = N @ to_b(unit(np.array([0.30, 0.90, 0.32]))); g.up = N[:, 2]
     def light(g, c, m, raw=False):
-        """c = Col, m = _MAT của mọi đỉnh -> tổng màu phần gốc (b), phần ngọn (t), tỉ lệ sáng nền / nắng (k), phát sáng (e)"""
+        """c = Col, m = _MAT of every vertex -> total colour of the base part (b) and the tip part (t), ratio of ambient light to sunlight (k), glow (e)"""
         C, M = (c[g.i] * g.b[..., None]).sum(1), (m[g.i] * g.b[..., None]).sum(1); ao, w, t = C[:, 3], M[:, 3], M[:, 1]; S = np.clip((g.sun + 0.45 * t) / (1 + 0.45 * t), 0, 1) * (0.65 + 0.35 * ao) + t * (np.clip(-g.sun, 0, 1) * 0.65 + 0.35) * 0.35; E = ao * (0.60 + 0.40 * g.up); L = (S + 0.9 * E)[:, None]; r = C[:, :3]
         if raw: return dict(L=r.sum(1) * L[:, 0])
         y = r.mean(1) * L[:, 0]; return dict(y=np.array([y[g.v == q].mean() for q in range(3)]), b=(r * L * (1 - w)[:, None]).mean(0), t=(r * L * w[:, None]).mean(0), k=(r.mean(1) * E).mean() / (r.mean(1) * S).mean(), e=((w * w * 3.4 + 0.12) * (0.3 + 0.7 * ao)).mean())
@@ -783,26 +783,26 @@ def blur2(a): return (a[::2, ::2] + a[1::2, ::2] + a[::2, 1::2] + a[1::2, 1::2])
 def misfit(a, b): return float(np.mean([np.abs(blur2(x) - blur2(y)).sum() / max(1, blur2(y).sum()) for x, y in zip(a.img, b.img)]))
 def attrs(ob): return get_attr(ob, 'Col').astype(float), get_attr(ob, '_MAT').astype(float)
 def paint(src, dst, near, split=False):
-    """màu, AO, _MAT của bản xa lấy trung bình các đỉnh gần nhất của bản gần. split: gốc và ngọn là hai phần rời (trai: vỏ, áo), phần nào lấy màu phần nấy"""
+    """colour, AO and _MAT of the distant version are the mean of the nearest vertices of the near version. split: base and tip are separate parts (clam: shell, mantle), each takes its own colour"""
     a, b, na, nb = verts(src), verts(dst), normals(src), normals(dst); c, m = attrs(src); s, d = (m[:, 3] > 0.5) & split, (attrs(dst)[1][:, 3] > 0.5) & split; A, B = np.zeros((len(b), 4)), np.zeros((len(b), 4))
     for part in sorted(set(d.tolist())):
         I = np.nonzero(s == part)[0]; kd = KDTree(len(I)); [kd.insert(a[i], q) for q, i in enumerate(I)]; kd.balance()
-        for i in np.nonzero(d == part)[0]:  # chỉ lấy đỉnh quay cùng phía, để mặt trên tấm mỏng không lẫn màu mặt dưới
+        for i in np.nonzero(d == part)[0]:  # only vertices facing the same way, so that the upper side of a thin sheet does not pick up the colour of the underside
             h = kd.find_n(b[i], near * 5); j = I[[x[1] for x in h]]; f = na[j] @ nb[i]; k = np.argsort(np.array([x[2] for x in h]) + 0.25 * (f < 0.25))[:near]; j = j[k]; w = np.array([1 / (h[q][2] + 0.02) for q in k]); w /= w.sum(); A[i], B[i] = (c[j] * w[:, None]).sum(0), (m[j] * w[:, None]).sum(0)
     put_attr(dst, 'Col', A); put_attr(dst, '_MAT', B)
 def settle(ob, g, ref):
-    """cân màu bản xa: phần gốc, phần ngọn (đúng với MỌI bảng màu), độ khuất và phần phát sáng cùng khớp bản đang đứng trước nó"""
+    """balances the distant version: base part, tip part (right for EVERY colour table), occlusion and glow all match the version shown just before it"""
     c, m = attrs(ob); fr = ref['t'].sum() / (ref['t'].sum() + ref['b'].sum()); w0 = np.clip(m[:, 3], 0.004, 0.996); w0 = np.log(w0 / (1 - w0)); w0 -= w0.mean(); on = fr > 2e-3; ga = 1.0; ny = np.array(normals(ob), float)[:, 1]; sg = lambda q: 1 / (1 + np.exp(-np.clip(q, -40, 40))); n = len(c)
     for it in range(45):
-        if on:  # phần ngọn là hàm tuyến tính của w từng đỉnh -> dò độ dời bằng chia đôi
+        if on:  # the tip part is linear in each vertex's w -> find the shift by bisection
             x = g.light(c, m, True); a = np.bincount(g.i.ravel(), (g.b * x['L'][:, None]).ravel(), n); a /= a.sum(); lo, hi = -45.0, 45.0
             for _ in range(40): md = (lo + hi) / 2; lo, hi = (md, hi) if (a * sg(w0 * ga + md)).sum() < fr else (lo, md)
             m[:, 3] = sg(w0 * ga + (lo + hi) / 2)
         x = g.light(c, m); ga = float(np.clip(ga * (ref['e'] / x['e']) ** 0.6, 0.15, 5.0)) if on else ga
-        z = np.log(ref['y'] / x['y']); c[:, :3] *= np.exp(np.clip((z[2] - z[0]) * 0.5, -0.2, 0.2) * ny)[:, None]; q = (ref['b'] + ref['t']) / (x['b'] + x['t']); full = q.mean() > 1.01 and c[:, :3].min(1).max() >= 1; c[:, 3] = np.clip(c[:, 3] * (q.mean() ** 0.8 if full else (ref['k'] / x['k']) ** 0.6), 0.02, 1); c[:, :3] = np.clip(c[:, :3] * q ** 0.8, 0, 1)  # màu đã kịch trần thì nới độ khuất cho đủ sáng
+        z = np.log(ref['y'] / x['y']); c[:, :3] *= np.exp(np.clip((z[2] - z[0]) * 0.5, -0.2, 0.2) * ny)[:, None]; q = (ref['b'] + ref['t']) / (x['b'] + x['t']); full = q.mean() > 1.01 and c[:, :3].min(1).max() >= 1; c[:, 3] = np.clip(c[:, 3] * (q.mean() ** 0.8 if full else (ref['k'] / x['k']) ** 0.6), 0.02, 1); c[:, :3] = np.clip(c[:, :3] * q ** 0.8, 0, 1)  # when a colour is already at its maximum, ease the occlusion so that it is bright enough
     put_attr(ob, 'Col', c); put_attr(ob, '_MAT', m); x = g.light(c, m); return float(np.max(np.abs((x['b'] + x['t']) / (ref['b'] + ref['t']) - 1))), x['t'].sum() / (x['t'].sum() + x['b'].sum()) - fr, x['k'] / ref['k'], x['e'] / ref['e'], x['y'] / ref['y']
 
-# --- khối thô dùng chung
+# --- rough shapes shared by several kinds
 def kmeans(X, k):
     d = ((X - X.mean(0)) ** 2).sum(1); C = [X[np.argmax(d)]]; d = ((X - C[0]) ** 2).sum(1)
     for _ in range(k - 1): C.append(X[np.argmax(d)]); d = np.minimum(d, ((X - C[-1]) ** 2).sum(1))
@@ -810,13 +810,13 @@ def kmeans(X, k):
     for _ in range(25): lab = ((X[:, None] - C[None]) ** 2).sum(-1).argmin(1); C = np.array([X[lab == i].mean(0) if (lab == i).any() else C[i] for i in range(k)])
     return lab, C
 def spindle(m, a, t, r, mid=0.58, phase=0.5):
-    """chùm cành: thoi 6 tam giác nhọn hai đầu, phình ở mid"""
+    """a bunch of branches: a spindle of 6 triangles pointed at both ends, widest at mid"""
     d = unit(t - a); n = perp(d); b = np.cross(d, n); k = np.arange(3) * 2.0944 + phase; m.add(np.vstack([lerp(a, t, mid) + r * (np.cos(k)[:, None] * n + np.sin(k)[:, None] * b), t, a]), [(j, (j + 1) % 3, 3) for j in range(3)] + [((j + 1) % 3, j, 4) for j in range(3)])
 def blob(m, c, R, rng):
-    """cục tròn 8 tam giác, pháp tuyến như quả cầu"""
+    """a round lump of 8 triangles with the normals of a sphere"""
     A = np.linalg.qr(rng.normal(size=(3, 3)))[0]; A *= np.sign(np.linalg.det(A)); P = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1.0]]) @ A.T; m.add(c + P * R, [(0, 2, 4), (2, 1, 4), (1, 3, 4), (3, 0, 4), (2, 0, 5), (1, 2, 5), (3, 1, 5), (0, 3, 5)], nrm=P)
 def stitch(a, b, A, B):
-    """khâu hai vòng kín khác số đỉnh theo góc tăng dần (a trước, b sau trên đường biên từ đáy ngoài đi lên)"""
+    """stitches two closed loops with different vertex counts by increasing angle (a first, b second along the outline from the outer base upwards)"""
     i = j = 0; n, k = len(a), len(b); F = []; nx = lambda G, q: G[q % len(G)] + 2 * np.pi * (q // len(G))
     if k == 1: return [(a[(i + 1) % n], a[i], b[0]) for i in range(n)]
     while i < n or j < k:
@@ -824,30 +824,30 @@ def stitch(a, b, A, B):
         else: F.append((a[i % n], b[j % k], b[(j + 1) % k])); j += 1
     return F
 def two(m, V, F, N=None):
-    """tấm mỏng hai mặt"""
+    """a thin two-sided sheet"""
     V = np.asarray(V, float); n = len(V); m.add(np.vstack([V, V]), list(F) + [tuple(n + i for i in f[::-1]) for f in F], nrm=None if N is None else np.vstack([N[0], N[1]]))
 def lift(V, F, k):
-    """pháp tuyến hai mặt của tấm thô, ngả lên trời k phần: mặt ngoài phễu không tối sầm khi đứng thay cả cụm phiến"""
+    """two-sided normals for a rough sheet, tilted to the sky by the share k: the outside of the funnel does not go dark when it stands in for a whole cluster of plates"""
     V = np.asarray(V, float); N = np.zeros_like(V)
     for f in F: N[list(f)] += unit(np.cross(V[f[1]] - V[f[0]], V[f[2]] - V[f[0]]))
     N = unit(N); return unit(N + UP * k), unit(-N + UP * k)
 def leaf(m, a, t, w, spin):
-    """cành mảnh: tấm nhọn hai mặt, 2 tam giác, pháp tuyến ngả sang hai bên nên bóng tròn như cành"""
+    """a thin branch: a pointed two-sided sheet of 2 triangles, normals tilted to both sides so that the shading is round like a branch"""
     d = unit(t - a); n = perp(d); b = np.cross(d, n); s = np.cos(spin) * n + np.sin(spin) * b; k = np.cross(s, d); e = np.array([-0.9, 0.9, 0.0])[:, None] * s; two(m, np.array([a - s * w, a + s * w, t]), [(0, 1, 2)], (unit(k + e + UP * 0.6), unit(-k + e + UP * 0.6)))
 def rdome(counts, elev):
-    """vòm ghép từ các vòng: counts số đỉnh mỗi vòng từ đáy lên (vòng 0 = viền đáy), elev góc cao (rad) -> hướng, mặt, chỉ số vòng"""
+    """a dome built from rings: counts = vertices in each ring from the base up (ring 0 = the base edge), elev = elevation (rad) -> directions, faces, ring index"""
     D, I, ang, n = [], [], [], 0
     for q, (k, e) in enumerate(zip(counts, elev)):
         a = (np.arange(k) + (0.5 * (q % 2) if k > 1 else 0)) / k * 2 * np.pi; D.append(np.stack([np.cos(a) * np.cos(e), np.full(k, np.sin(e)), np.sin(a) * np.cos(e)], -1)); I.append(list(range(n, n + k))); ang.append(a); n += k
     return np.vstack(D), [f for q in range(len(counts) - 1) for f in stitch(I[q], I[q + 1], ang[q], ang[q + 1])], np.repeat(np.arange(len(counts)), counts)
 def wrap(o, c, D):
-    """bán kính mặt ngoài của o theo từng hướng D nhìn từ tâm c"""
+    """outer radius of o in each direction D seen from the centre c"""
     o.data.calc_loop_triangles(); bv = BVHTree.FromPolygons([v.co.copy() for v in o.data.vertices], [tuple(t.vertices) for t in o.data.loop_triangles]); H = [bv.ray_cast(Vector(to_b(c + d * 3)), Vector(to_b(-d))) for d in D]; return np.array([3 - h[3] if h[2] is not None else np.nan for h in H])
 def tips(o, q=0.97): return verts(o)[get_attr(o, '_MAT')[:, 3] > q].astype(float)
 
-# --- từng loại: (m1 = khung của lod1, o = lod0, l = lod1, v) -> f(fat) -> Mesh
+# --- kind by kind: (m1 = frame of lod1, o = lod0, l = lod1, v) -> f(fat) -> Mesh
 def far_bush(n, extra=None, foot=None, y0=0.03, w=0.011):
-    """n cành quan trọng nhất (trục thật của bản gần, hoặc gom ngọn thành n chùm nếu có foot), mỗi cành một tấm nhọn hai mặt"""
+    """the n most important branches (real axes of the near version, or tips grouped into n bunches when there is a foot), each a pointed two-sided sheet"""
     def go(m1, o, l, v):
         if foot is None: A = [(P[0], P[-1]) for P in m1.info[:n]]
         else: T = tips(o); lab, _ = kmeans(T, n); A = [(np.array([q[0] * foot, y0, q[2] * foot]), q) for q in (T[lab == c][np.argmax((T[lab == c] ** 2).sum(1))] for c in range(n) if (lab == c).any())]
@@ -859,14 +859,14 @@ def far_bush(n, extra=None, foot=None, y0=0.03, w=0.011):
         return f
     return go
 def far_dome(counts, elev, c, floor=-0.04, bump=0.0):
-    """vòm ôm sát mặt ngoài của bản gần; bump: đỉnh xen kẽ lồi lõm"""
+    """a dome fitted closely to the outside of the near version; bump: vertices alternate in and out"""
     def go(m1, o, l, v):
         D, F, q = rdome(counts, elev); c_ = np.array(c); J = np.vstack([unit(D + np.random.default_rng(k).normal(size=D.shape) * 0.05) for k in range(7)]); r = np.nanpercentile(wrap(o, c_, J).reshape(7, -1), 70, axis=0); r = np.where(np.isnan(r), np.nanmedian(r), r) * (1 + bump * np.random.default_rng(9 + v).uniform(-1, 1, len(D)))
         def f(fat): m = Mesh(); X = c_ + D * (r * fat)[:, None]; k = counts[0]; a = np.arctan2(D[:k, 2], D[:k, 0]); R = np.array([np.hypot(X[k:2 * k, 0], X[k:2 * k, 2])[np.argmin(np.abs(np.angle(np.exp(1j * (np.arctan2(D[k:2 * k, 2], D[k:2 * k, 0]) - x)))))] for x in a]) * 0.96; X[:k] = np.stack([R * np.cos(a), np.full(k, floor), R * np.sin(a)], -1); m.add(X, F); return m
         return f
     return go
 def far_studs(counts, elev, c, core, n, r0, push=1.03, floor=-0.03, q_=60, dig=0.66, pts=None):
-    """lõi vòm nhỏ hơn mặt ngoài một chút + n chóp 3 tam giác chĩa ra tại n cụm đầu cành: bóng lởm chởm, đầu sáng khe tối như bản gần"""
+    """a dome-shaped core slightly smaller than the outer surface + n cones of 3 triangles pointing out at n clusters of branch tips: a jagged outline, bright tips and dark gaps like the near version"""
     def go(m1, o, l, v):
         D, F, _ = rdome(counts, elev); c_ = np.array(c, float); J = np.vstack([unit(D + np.random.default_rng(k).normal(size=D.shape) * 0.12) for k in range(21)]); r = np.nanpercentile(wrap(o, c_, J).reshape(21, -1), q_, axis=0) * core; T = tips(o) if pts is None else pts; lab, _ = kmeans(T, n); P = np.array([(lambda Q: Q[np.argsort(-((Q - c_) ** 2).sum(1))[:max(1, len(Q) // 5)]].mean(0))(T[lab == i]) for i in range(n) if (lab == i).any()])
         def f(fat):
@@ -877,7 +877,7 @@ def far_studs(counts, elev, c, core, n, r0, push=1.03, floor=-0.03, q_=60, dig=0
     return go
 def far_dec(k, near=False, sink=None):
     def go(m1, o, l, v):
-        q = copy(l if near else o, 'tam'); modifier(q, 'DECIMATE', ratio=k / tris(q), use_collapse_triangulate=True); V = verts(q).astype(float); F = [tuple(f.vertices) for f in q.data.polygons]; bpy.data.objects.remove(q); c = (V.min(0) + V.max(0)) / 2 * [1, 0, 1]; V[:, 1] = np.where(V[:, 1] < 0.02, sink, V[:, 1]) if sink else V[:, 1]
+        q = copy(l if near else o, 'temp'); modifier(q, 'DECIMATE', ratio=k / tris(q), use_collapse_triangulate=True); V = verts(q).astype(float); F = [tuple(f.vertices) for f in q.data.polygons]; bpy.data.objects.remove(q); c = (V.min(0) + V.max(0)) / 2 * [1, 0, 1]; V[:, 1] = np.where(V[:, 1] < 0.02, sink, V[:, 1]) if sink else V[:, 1]
         def f(fat): m = Mesh(); m.add(np.where(V[:, 1:2] > 0, (V - c) * fat + c, (V - c) * [fat, 1, fat] + c), F); return m
         return f
     return go
@@ -949,14 +949,14 @@ def far_barrel(m1, o, l, v):
         m = Mesh(); lathe(m, [R[0] * fat, R[1] * fat, R[2] * fat, R[2] * 0.72], [-0.05, 0.42, 0.90, 0.86], [(0.7, 0, 0, 0, 0.9)] * 4, n, warp=lambda V: V + np.outer(np.clip(V[:, 1], 0, None) ** 1.5, [0.05, 0, 0.03])); m.V[-1][-1, 1] = 0.40; k = np.arange(3 * n); o_ = unit(m.V[-1][k] * [1, 0, 1]); m.N[-1][k] = unit(o_ + np.stack([-o_[:, 2], 0 * o_[:, 0], o_[:, 0]], -1) * np.where(k % n % 2 == 0, 0.5, -0.5)[:, None]); return m
     return f
 def seam(A, B, u, w):
-    """khâu hai mép hở khác số đỉnh, u và w là vị trí 0..1 của từng đỉnh dọc mép"""
+    """stitches two open edges with different vertex counts, u and w are the 0..1 positions of each vertex along its edge"""
     i = j = 0; F = []
     while i < len(A) - 1 or j < len(B) - 1:
         if i == len(A) - 1 or (j < len(B) - 1 and w[j + 1] <= u[i + 1]): F.append((A[i], B[j], B[j + 1])); j += 1
         else: F.append((A[i], B[j], A[i + 1])); i += 1
     return F
 def far_clam(m1, o, l, v):
-    """mỗi vỏ hai dải khâu kín: vỏ (chân -> vai -> mép áo) và áo (mép ngoài gấp khúc -> đáy khe)"""
+    """each shell is two closed strips: the shell (foot -> shoulder -> edge of the mantle) and the mantle (zigzag outer edge -> bottom of the gap)"""
     def f(fat):
         m = Mesh()
         for O, M in ((m1.V[0], m1.V[1]), (m1.V[2], m1.V[3])):
@@ -973,10 +973,10 @@ def far_grass(m1, o, l, v):
         return m
     return f
 def wedge(m, a, t, w, spin):
-    """que mập đầu tù: như leaf nhưng đầu rộng ở ngọn"""
+    """a thick blunt rod: like leaf but with a wide end at the tip"""
     d = unit(t - a); n = perp(d); b = np.cross(d, n); s = np.cos(spin) * n + np.sin(spin) * b; k = np.cross(s, d); e = np.array([0.0, 0.9, -0.9])[:, None] * s; two(m, np.array([a, t + s * w, t - s * w]), [(0, 1, 2)], (unit(k + e + UP * 0.6), unit(-k + e + UP * 0.6)))
 def far_tiers(prof, mid=0.70, n=8, seed=40):
-    """ba tầng phễu chồng nhau, mép sáng khe tối, kín không lỗ (san hô bắp cải). prof: (bán kính, cao) theo tỉ lệ bản gần"""
+    """three stacked funnels, bright edges and dark gaps, closed with no holes (cabbage coral). prof: (radius, height) as fractions of the near version"""
     def go(m1, o, l, v):
         a = np.arange(n) / n * 2 * np.pi + 0.2; V0 = verts(o).astype(float); az = np.arctan2(V0[:, 2], V0[:, 0]); h = np.hypot(V0[:, 0], V0[:, 2]); R = np.array([np.percentile(h[np.abs(np.angle(np.exp(1j * (az - x)))) < 0.36], 97) for x in a]); H = V0[:, 1].max(); J = np.random.default_rng(seed + v).uniform(-1, 1, (6, n, 2)); K = len(prof)
         def f(fat):
@@ -1015,7 +1015,7 @@ def far_gorgon(m1, o, l, v):
         return m
     return f
 def far_lumps(hi, lo, c, jit=0.10, floor=-0.03):
-    """vòm kín 76 tam giác, đỉnh nhô (đầu đài / đầu ngón, sáng) xen đỉnh lõm (khe, tối)"""
+    """a closed dome of 76 triangles, raised vertices (cup rims / finger tips, bright) between sunken ones (gaps, dark)"""
     def go(m1, o, l, v):
         k = (12, 12, 12, 8, 1); D, F, q = rdome(k, (-0.05, 0.16, 0.56, 1.02, 1.57)); c_ = np.array(c); J = np.vstack([unit(D + np.random.default_rng(i).normal(size=D.shape) * jit) for i in range(21)]); r = np.nanpercentile(wrap(o, c_, J).reshape(21, -1), 88, axis=0); i = np.concatenate([np.arange(n) for n in k]); up = ((i + (q == 2)) % 2 == 0) | (q == 4); r = np.where(np.isnan(r), np.nanmedian(r), r) * np.where(up, hi, lo)
         def f(fat): m = Mesh(); X = c_ + D * (r * fat)[:, None]; X[:12] = np.stack([X[12:24, 0] * 0.96, np.full(12, floor), X[12:24, 2] * 0.96], -1); m.add(X, F); return m
@@ -1045,13 +1045,13 @@ def far_vase(m1, o, l, v):
             M = G[[Nu // 4, Nu // 2, Nu - 1 - Nu // 4], Nv // 2]; two(m, np.vstack([c, M, E]), [(0, 1, 2), (0, 2, 3), (0, 4, 1), (0, 3, 3 + k), (1, 4, 5), (1, 5, 6), (1, 6, 2), (2, 6, 7), (2, 7, 8), (2, 8, 3), (3, 8, 9), (3, 9, 10)])
         return m
     return f
-FAR = {  # loại: (cách gom, số đỉnh gần lấy màu)
+FAR = {  # kind: (how to simplify, how many near vertices give the colour)
     'staghorn': (far_bush(44, w=0.024), 6), 'table': (far_table, 6), 'brain': (far_dec(88), 6), 'finger': (far_studs((8, 8, 5, 1), (-0.05, 0.10, 0.68, 1.57), (0, 0.012, 0), 0.86, 18, 0.076, 1.02, -0.025, dig=0.72), 3), 'fan': (far_fan, 8), 'plate': (far_plate, 20), 'tube': (far_tube, 3), 'soft': (far_soft, 8),
     'anemone': (far_studs((8, 8, 5, 1), (-0.05, 0.18, 0.70, 1.57), (0, 0.03, 0), 0.62, 18, 0.050, 1.03, dig=0.45), 4), 'leather': (far_leather, 5), 'whip': (far_whip, 6), 'barrel': (far_barrel, 3), 'clam': (far_clam, 1), 'rock': (far_dec(86, sink=-0.055), 3), 'star': (far_dec(64, True), 3), 'urchin': (far_bush(38, lambda m, v: blob(m, np.array([0, 0.024, 0]), np.array([0.05, 0.036, 0.05]), np.random.default_rng(1)), 0.12, 0.024, 0.006), 6), 'grass': (far_grass, 6),
     'cabbage': (lambda m1, o, l, v: far_tiers([((0.55, -0.045), (1.00, 0.30), (0.74, 0.20), (0.76, 0.66), (0.46, 0.48), (0.38, 0.98)), ((0.55, -0.045), (1.00, 0.44), (0.76, 0.36), (0.78, 0.82), (0.44, 0.68), (0.36, 1.00))][v])(m1, o, l, v), 4), 'pillar': (far_pillar, 4), 'gorgon': (far_gorgon, 6), 'cup': (far_lumps(1.04, 0.87, (0, 0.015, 0)), 4), 'mushroom': (far_mushroom, 90), 'xmas': (far_xmas, 5), 'vase': (far_vase, 4), 'sargas': (far_sargas, 10),
 }
 def far(kind, v, m1, o, l):
-    """dựng lod2: dò độ mập cho che phủ khớp lod1, tô màu theo lod0, cân sáng theo lod1"""
+    """builds lod2: searches the thickness so that its coverage matches lod1, paints it from lod0, balances the brightness with lod1"""
     fn, near = FAR[kind]; f = fn(m1, o, l, v); A = verts(o); C, R = (A.min(0) + A.max(0)) / 2, np.linalg.norm(np.ptp(A, 0)) / 2 * 1.03; ref = Glance(l, C, R); name = f'{kind}_{v}_lod2'; x, hist, ob, best = 0.0, [], None, None
     for it in range(7):
         q = make('tam', f(float(np.exp(x)))); g = Glance(q, C, R); y = float(np.log(g.cov.mean() / ref.cov.mean())); hist.append((x, y))
@@ -1064,20 +1064,20 @@ def far(kind, v, m1, o, l):
     y, ob, g, x = best; ob.name = name; ob.data.name = name; paint(o, ob, near, kind == 'clam')
     if kind in ('rock', 'brain'): borrow(o, ob, near=2 if kind == 'rock' else 8); g = Glance(ob, C, R)
     e = settle(ob, g, ref.light(*attrs(l))); a = verts(ob); d = np.ptp(a, 0)
-    print(f'     lod2 {tris(ob):3d} tg, {len(a):3d} đỉnh | mập {np.exp(x):.2f} | phủ {np.exp(y) * 100:.0f}% lệch bóng {misfit(g, ref) * 100:.0f}% | sai màu {e[0] * 100:.1f}% ngọn {e[1] * 100:+.1f}% khuất x{e[2]:.2f} phát sáng x{e[3]:.2f} cao độ {e[4][0]:.2f} {e[4][1]:.2f} {e[4][2]:.2f} | {d[0]:.2f} x {d[1]:.2f} x {d[2]:.2f}'); return ob
+    print(f'     lod2 {tris(ob):3d} tris, {len(a):3d} vertices | thickness {np.exp(x):.2f} | covers {np.exp(y) * 100:.0f}% outline off by {misfit(g, ref) * 100:.0f}% | colour off by {e[0] * 100:.1f}% tips {e[1] * 100:+.1f}% occlusion x{e[2]:.2f} glow x{e[3]:.2f} height {e[4][0]:.2f} {e[4][1]:.2f} {e[4][2]:.2f} | {d[0]:.2f} x {d[1]:.2f} x {d[2]:.2f}'); return ob
 
 def build(kind):
     fn, nv, dist, pw = TYPES[kind]; out = []
     for v in range(nv):
         t = time.time(); o = make(f'{kind}_{v}_lod0', fn(v, 0), seed=v + len(kind)); bake_ao(o, dist, 40, ground=0.0, power=pw); crevice(o); m1 = fn(v, 1); l = make(f'{kind}_{v}_lod1', m1, seed=v + len(kind)); transfer(o, l, {'barrel': 2, 'rock': 3, 'table': 6}.get(kind, 10)); cv = match(o, l)
         if kind == 'rock' or (kind, v) == ('pillar', 1): borrow(o, l)
-        a = verts(o); d = np.ptp(a, 0); print(f'  {o.name}: {tris(o)} tg, {len(a)} đỉnh | lod1 {tris(l)} ({tris(l) / tris(o) * 100:.0f}%, phủ {cv * 100:.0f}%) | {d[0]:.2f} x {d[1]:.2f} x {d[2]:.2f}, y {a[:, 1].min():.3f} | AO {get_attr(o, "Col")[:, 3].mean():.2f} | {time.time() - t:.1f}s'); out += [o, l] + ([far(kind, v, m1, o, l)] if kind in FAR else [])
+        a = verts(o); d = np.ptp(a, 0); print(f'  {o.name}: {tris(o)} tris, {len(a)} vertices | lod1 {tris(l)} ({tris(l) / tris(o) * 100:.0f}%, covers {cv * 100:.0f}%) | {d[0]:.2f} x {d[1]:.2f} x {d[2]:.2f}, y {a[:, 1].min():.3f} | AO {get_attr(o, "Col")[:, 3].mean():.2f} | {time.time() - t:.1f}s'); out += [o, l] + ([far(kind, v, m1, o, l)] if kind in FAR else [])
     return out
 
-# ---------------------------------------------------------------- ảnh thử: tô màu như trong game
+# ---------------------------------------------------------------- test pictures: coloured as in the game
 TINT = {'staghorn': ('#c98a4b', '#cfe0ff'), 'table': ('#a9805a', '#e9d9c4'), 'brain': ('#a7a14a', '#d8d890'), 'finger': ('#c25f86', '#ffd3df'), 'fan': ('#c8452f', '#ffb08a'), 'plate': ('#8f7fc0', '#f1e6ff'), 'tube': ('#8a63b8', '#d9b8ff'), 'soft': ('#e0607a', '#ffd9d0'), 'anemone': ('#8f9a5a', '#c78bff'), 'leather': ('#c9b680', '#fff2cf'), 'whip': ('#d0613a', '#ffc7a0'), 'barrel': ('#9a5a48', '#d8a48c'), 'clam': ('#b9ae9a', '#2b6cff'), 'rock': ('#8d8172', '#8d8172'), 'star': ('#2f62d8', '#7fa6ff'), 'urchin': ('#1b1720', '#4a3a5a'), 'grass': ('#5f9a3e', '#a8c860'), 'cabbage': ('#8f8a2c', '#e6e070'), 'pillar': ('#9a8a58', '#f2e8c0'), 'gorgon': ('#8c6f9c', '#ecd8f0'), 'cup': ('#d8481c', '#ffc23a'), 'mushroom': ('#6a3f7c', '#c8e06a'), 'xmas': ('#d8641c', '#fff0c8'), 'vase': ('#b8688c', '#f4c8e0'), 'sargas': ('#6b5a1e', '#d8b84a')}
 def look(fog=0.0, bg='#1b5f8c'):
-    """vật liệu thử: Col.rgb x (màu cây -> màu đầu theo _MAT.w) x AO, thêm xuyên sáng, thêm sương nước theo khoảng cách"""
+    """test material: Col.rgb x (the coral's colour -> tip colour by _MAT.w) x AO, plus translucency, plus water haze by distance"""
     mat = bpy.data.materials.new('pvm'); mat.use_nodes = True; mat.use_backface_culling = True; nt = mat.node_tree; N = nt.nodes; K = nt.links; N.clear(); out = N.new('ShaderNodeOutputMaterial')
     def attr(n, t='GEOMETRY'): a = N.new('ShaderNodeAttribute'); a.attribute_name = n; a.attribute_type = t; return a
     def mixc(a, b, f, mode='MIX'):
@@ -1086,13 +1086,13 @@ def look(fog=0.0, bg='#1b5f8c'):
         K.new(a, x.inputs[6]); K.new(b, x.inputs[7]); return x.outputs[2]
     c, mt, t1, t2 = attr('Col'), attr('_MAT'), attr('tint', 'OBJECT'), attr('tip', 'OBJECT'); sp = N.new('ShaderNodeSeparateColor'); K.new(mt.outputs['Color'], sp.inputs['Color'])
     base = mixc(mixc(mixc(t1.outputs['Color'], t2.outputs['Color'], mt.outputs['Alpha']), c.outputs['Color'], 1.0, 'MULTIPLY'), c.outputs['Alpha'], 0.85, 'MULTIPLY'); bs = N.new('ShaderNodeBsdfPrincipled'); K.new(base, bs.inputs['Base Color']); K.new(sp.outputs[0], bs.inputs['Roughness']); bs.inputs['Specular IOR Level'].default_value = 0.25
-    kd, co, nz, wv, bm, ad = attr('kieu', 'OBJECT'), N.new('ShaderNodeTexCoord'), N.new('ShaderNodeTexNoise'), N.new('ShaderNodeMath'), N.new('ShaderNodeBump'), N.new('ShaderNodeTexNoise'); nz.inputs['Scale'].default_value = 11.0; nz.inputs['Detail'].default_value = 1.0; ad.inputs['Scale'].default_value = 55.0; ad.inputs['Detail'].default_value = 3.0; K.new(co.outputs['Object'], nz.inputs['Vector']); K.new(co.outputs['Object'], ad.inputs['Vector']); wv.operation = 'SINE'; ml0 = N.new('ShaderNodeMath'); ml0.operation = 'MULTIPLY'; ml0.inputs[1].default_value = 95.0; K.new(nz.outputs[0], ml0.inputs[0]); K.new(ml0.outputs[0], wv.inputs[0]); hx = N.new('ShaderNodeMix'); hx.data_type = 'FLOAT'; K.new(kd.outputs['Fac'], hx.inputs['Factor']); K.new(ad.outputs[0], hx.inputs[2]); K.new(wv.outputs[0], hx.inputs[3]); K.new(hx.outputs[0], bm.inputs['Height']); bm.inputs['Distance'].default_value = 0.006; bm.inputs['Strength'].default_value = 0.7; K.new(bm.outputs[0], bs.inputs['Normal'])
+    kd, co, nz, wv, bm, ad = attr('pattern', 'OBJECT'), N.new('ShaderNodeTexCoord'), N.new('ShaderNodeTexNoise'), N.new('ShaderNodeMath'), N.new('ShaderNodeBump'), N.new('ShaderNodeTexNoise'); nz.inputs['Scale'].default_value = 11.0; nz.inputs['Detail'].default_value = 1.0; ad.inputs['Scale'].default_value = 55.0; ad.inputs['Detail'].default_value = 3.0; K.new(co.outputs['Object'], nz.inputs['Vector']); K.new(co.outputs['Object'], ad.inputs['Vector']); wv.operation = 'SINE'; ml0 = N.new('ShaderNodeMath'); ml0.operation = 'MULTIPLY'; ml0.inputs[1].default_value = 95.0; K.new(nz.outputs[0], ml0.inputs[0]); K.new(ml0.outputs[0], wv.inputs[0]); hx = N.new('ShaderNodeMix'); hx.data_type = 'FLOAT'; K.new(kd.outputs['Fac'], hx.inputs['Factor']); K.new(ad.outputs[0], hx.inputs[2]); K.new(wv.outputs[0], hx.inputs[3]); K.new(hx.outputs[0], bm.inputs['Height']); bm.inputs['Distance'].default_value = 0.006; bm.inputs['Strength'].default_value = 0.7; K.new(bm.outputs[0], bs.inputs['Normal'])
     tr = N.new('ShaderNodeBsdfTranslucent'); K.new(base, tr.inputs['Color']); mx = N.new('ShaderNodeMixShader'); ml = N.new('ShaderNodeMath'); ml.operation = 'MULTIPLY'; ml.inputs[1].default_value = 0.55; K.new(sp.outputs[1], ml.inputs[0]); K.new(ml.outputs[0], mx.inputs[0]); K.new(bs.outputs[0], mx.inputs[1]); K.new(tr.outputs[0], mx.inputs[2]); last = mx.outputs[0]
     if fog: cd = N.new('ShaderNodeCameraData'); e = N.new('ShaderNodeEmission'); e.inputs['Color'].default_value = (*srgb(bg), 1); f = N.new('ShaderNodeMath'); f.operation = 'MULTIPLY'; f.inputs[1].default_value = -fog; K.new(cd.outputs['View Distance'], f.inputs[0]); g = N.new('ShaderNodeMath'); g.operation = 'EXPONENT'; K.new(f.outputs[0], g.inputs[0]); q = N.new('ShaderNodeMixShader'); K.new(g.outputs[0], q.inputs[0]); K.new(e.outputs[0], q.inputs[1]); K.new(last, q.inputs[2]); last = q.outputs[0]
     K.new(last, out.inputs['Surface']); return mat
 
 def shot(path, obs, views, size=(1400, 900), cols=2, fov=28, fog=0.0, bg='#1b5f8c', shade=True):
-    """views: [(mắt, đích)] hệ game. obs: object đã đặt chỗ, có ob['tint'], ob['tip']"""
+    """views: [(eye, target)] in the game's coordinates. obs: objects already in place, with ob['tint'], ob['tip']"""
     sc = bpy.context.scene; mat = look(fog, bg); keep = [o for o in sc.objects if o.type == 'MESH']
     for o in keep: o.hide_render = o not in obs
     for me in {o.data for o in obs}: me.materials.clear(); me.materials.append(mat)
@@ -1102,12 +1102,12 @@ def shot(path, obs, views, size=(1400, 900), cols=2, fov=28, fog=0.0, bg='#1b5f8
     sc.render.engine = 'BLENDER_EEVEE'; rows = math.ceil(len(views) / cols); W, H = size[0] // cols, size[1] // rows; sc.render.resolution_x, sc.render.resolution_y = W, H; sc.render.image_settings.file_format = 'PNG'; sc.view_settings.view_transform = 'AgX'; sheet = np.zeros((rows * H, cols * W, 4), np.float32)
     for i, (eye, tgt) in enumerate(views):
         p, q = Vector(to_b(np.array(eye, float))), Vector(to_b(np.array(tgt, float))); co.location = p; co.rotation_mode = 'QUATERNION'; co.rotation_quaternion = (q - p).to_track_quat('-Z', 'Y'); tmp = path + f'.{i}.png'; sc.render.filepath = tmp; bpy.ops.render.render(write_still=True); im = bpy.data.images.load(tmp); a = np.zeros(W * H * 4, np.float32); im.pixels.foreach_get(a); r, c = i // cols, i % cols; y0 = (rows - 1 - r) * H; sheet[y0:y0 + H, c * W:(c + 1) * W] = a.reshape(H, W, 4); bpy.data.images.remove(im); os.remove(tmp)
-    im = bpy.data.images.new('sheet', cols * W, rows * H); im.pixels.foreach_set(sheet.ravel()); im.filepath_raw = path; im.file_format = 'PNG'; im.save(); print('ANH', path)
+    im = bpy.data.images.new('sheet', cols * W, rows * H); im.pixels.foreach_set(sheet.ravel()); im.filepath_raw = path; im.file_format = 'PNG'; im.save(); print('PICTURE', path)
     for o in tmp_ob: bpy.data.objects.remove(o)
     for me in {o.data for o in obs}: me.materials.clear()
 
 def sheet(kind, obs, folder):
-    """các biến thể đứng cạnh nhau: nhìn ngang, nhìn chếch từ trên (như người lặn), cận cảnh, bản xa"""
+    """variants side by side: from the side, at an angle from above (as a diver sees them), up close, distant version"""
     A = [o for o in obs if o.name.endswith('lod0')]; B = [o for o in obs if o.name.endswith('lod1')]; w = max(np.ptp(verts(o)[:, 0]) for o in A) * 1.12; h = max(verts(o)[:, 1].max() for o in A); n = len(A)
     for g in (A, B):
         for i, o in enumerate(g): o.location = to_b(np.array([(i - (n - 1) / 2) * w, 0, 0])); o['tint'] = [float(x) for x in srgb(TINT[kind][0])]; o['tip'] = [float(x) for x in srgb(TINT[kind][1])]
@@ -1118,23 +1118,23 @@ def sheet(kind, obs, folder):
     for o in obs: o.location = (0, 0, 0)
 
 def farsheet(obs, path):
-    """từng cặp lod1 | lod2 cạnh nhau: <path>_lon.png để soi dáng, <path>_that.png vẽ đúng cỡ 25 điểm ảnh rồi phóng 4 lần"""
+    """pairs of lod1 | lod2 side by side: <path>_large.png to check the shape, <path>_real.png drawn at the real size of 25 pixels and then enlarged 4 times"""
     P = [(a, b) for a in obs for b in obs if a.name.endswith('lod1') and b.name == a.name[:-1] + '2']; cols = 7; show = []; rows = max(6, math.ceil(len(P) / cols)); cw, ch = 2.0, 9 / 14 * 2.0 * cols / rows
     for q, (a, b) in enumerate(P):
         V = verts(a); d = np.ptp(V, 0); k = min(ch * 0.80 / d[1], 0.96 / max(d[0], d[2])); kind = a.name.rsplit('_', 2)[0]; t = PAL[kind][int(a.name.split('_')[1]) % len(PAL[kind])]
-        for i, o in enumerate((a, b)): o.scale = (k,) * 3; o.rotation_euler = (0, 0, 0.5); o.location = to_b(np.array([(q % cols - (cols - 1) / 2) * cw + (i - 0.5) * 0.98, -(q // cols) * ch, 0])); o['tint'] = [float(x) for x in srgb(t[0])]; o['tip'] = [float(x) for x in srgb(t[1])]; o['kieu'] = 0.0; show.append(o)
+        for i, o in enumerate((a, b)): o.scale = (k,) * 3; o.rotation_euler = (0, 0, 0.5); o.location = to_b(np.array([(q % cols - (cols - 1) / 2) * cw + (i - 0.5) * 0.98, -(q // cols) * ch, 0])); o['tint'] = [float(x) for x in srgb(t[0])]; o['tip'] = [float(x) for x in srgb(t[1])]; o['pattern'] = 0.0; show.append(o)
     bpy.context.view_layer.update(); T = math.tan(math.radians(6)); D = cols * cw / 2 / T; el = 0.22; c = (0, -(rows - 1) / 2 * ch + ch * 0.36, 0); eye = (0, c[1] + math.sin(el) * D, math.cos(el) * D)
-    shot(path + '_lon.png', show, [(eye, c)], cols=1, fov=12)
-    for name, shade in (('_that.png', True), ('_khongbong.png', False)): shot(path + name, show, [(eye, c)], size=(350, 225), cols=1, fov=12, shade=shade); im = bpy.data.images.load(path + name); a = np.zeros(350 * 225 * 4, np.float32); im.pixels.foreach_get(a); a = a.reshape(225, 350, 4).repeat(4, 0).repeat(4, 1); J = bpy.data.images.new('j', 1400, 900); J.pixels.foreach_set(a.ravel()); J.filepath_raw = path + name; J.file_format = 'PNG'; J.save()
+    shot(path + '_large.png', show, [(eye, c)], cols=1, fov=12)
+    for name, shade in (('_real.png', True), ('_unshaded.png', False)): shot(path + name, show, [(eye, c)], size=(350, 225), cols=1, fov=12, shade=shade); im = bpy.data.images.load(path + name); a = np.zeros(350 * 225 * 4, np.float32); im.pixels.foreach_get(a); a = a.reshape(225, 350, 4).repeat(4, 0).repeat(4, 1); J = bpy.data.images.new('j', 1400, 900); J.pixels.foreach_set(a.ravel()); J.filepath_raw = path + name; J.file_format = 'PNG'; J.save()
     for o in show: o.location = (0, 0, 0); o.scale = (1, 1, 1); o.rotation_euler = (0, 0, 0)
 
 PAL = {'staghorn': [('#c49a5c', '#e8e4ff'), ('#6f86c9', '#dfe9ff'), ('#a9b06a', '#f4f0c8')], 'table': [('#a07a58', '#ecdcc6'), ('#7d8a55', '#dfe6b0'), ('#8a6d98', '#ecd6f2')], 'brain': [('#8f9a45', '#c8cf80'), ('#b08a4a', '#d8c080'), ('#6f8f6a', '#b0d0a0')], 'finger': [('#c8557f', '#ffc4d6'), ('#c7a043', '#fff0b0'), ('#8a5bb0', '#dcc0ff')], 'fan': [('#c23b2a', '#ff9c78'), ('#d9772b', '#ffd090'), ('#8e3f86', '#e6a4e0'), ('#d8b040', '#fff0a8')], 'plate': [('#9a7a58', '#f0e0c8'), ('#7d8f4f', '#e8f0b8'), ('#8574b4', '#efe4ff')], 'tube': [('#8a5fc0', '#dcc0ff'), ('#d8a53a', '#fff0a0')], 'soft': [('#d9405c', '#ffb4a8'), ('#e58a3c', '#ffe2a8'), ('#b04fc0', '#f4c0ff')], 'anemone': [('#7f8a4c', '#c070ff'), ('#c9b48a', '#ffb8d8')], 'leather': [('#c8b47c', '#fff0c8'), ('#a8a070', '#e8e4b8')], 'whip': [('#cf5a30', '#ffc090'), ('#d8c5a0', '#ffffff')], 'barrel': [('#8f5246', '#d09a80')], 'clam': [('#b5ab98', '#1f62ff')], 'rock': [('#85796a', '#a8687c'), ('#7d7a70', '#7f8a5c')], 'star': [('#2458d8', '#80a8ff'), ('#e0662a', '#ffd070')], 'urchin': [('#1a1620', '#57466a')], 'grass': [('#5f9a3e', '#b0cc68')], 'cabbage': [('#8f8a2c', '#e6e070'), ('#a8812c', '#f6dc88')], 'pillar': [('#9a8a58', '#f2e8c0'), ('#7f8f6a', '#dcecc0')], 'gorgon': [('#8c6f9c', '#ecd8f0'), ('#a08a50', '#f0e2a8')], 'cup': [('#d8481c', '#ffb03a'), ('#e06a1c', '#ffd84a')], 'mushroom': [('#6a3f7c', '#c8e06a')], 'xmas': [('#d8641c', '#fff0c8'), ('#2a4ac0', '#d8e8ff')], 'vase': [('#b8688c', '#f4c8e0'), ('#b89a34', '#f0e488')], 'sargas': [('#6b5a1e', '#d8b84a'), ('#7a6a24', '#c8c050')]}
 def collage(obs, path, seed=11, which='lod0'):
-    """cả rạn: khoảng 65 cây đủ loại trên nền gồ ghề, mắt người lặn cách 2.5 m, góc thấp"""
+    """the whole reef: about 65 corals of every kind on uneven ground, the diver's eye 2.5 m away, at a low angle"""
     rng = np.random.default_rng(seed); by = {}; [by.setdefault(o.name.split('_')[0], []).append(o) for o in obs if o.name.endswith(which)]; g = lambda x, z: 0.55 * np.exp(-((z + 1.7) / 1.0) ** 2) * (0.75 + 0.35 * np.sin(1.3 * x + 0.8)) + 0.10 * np.sin(2.1 * x + 1) * np.sin(1.9 * z) + 0.03 * np.sin(6 * x) * np.sin(5 * z + 2) - 0.02
-    n = 150; X, Z = np.meshgrid(np.linspace(-7, 7, n), np.linspace(-11, 3.4, n), indexing='ij'); V = np.stack([X.ravel(), g(X, Z).ravel(), Z.ravel()], -1); nz = fbm(V, 3.0, 4, 2); V[:, 1] += 0.05 * nz; F = [(i * n + j, i * n + j + 1, (i + 1) * n + j + 1, (i + 1) * n + j) for i in range(n - 1) for j in range(n - 1)]; gr = mesh_obj('nen', V, F, np.clip(0.75 + 0.35 * nz[:, None], 0.4, 1) * np.ones(3)); gr['tint'] = [float(c) for c in srgb('#a99c80')]; gr['tip'] = gr['tint']; show = [gr]
+    n = 150; X, Z = np.meshgrid(np.linspace(-7, 7, n), np.linspace(-11, 3.4, n), indexing='ij'); V = np.stack([X.ravel(), g(X, Z).ravel(), Z.ravel()], -1); nz = fbm(V, 3.0, 4, 2); V[:, 1] += 0.05 * nz; F = [(i * n + j, i * n + j + 1, (i + 1) * n + j + 1, (i + 1) * n + j) for i in range(n - 1) for j in range(n - 1)]; gr = mesh_obj('ground', V, F, np.clip(0.75 + 0.35 * nz[:, None], 0.4, 1) * np.ones(3)); gr['tint'] = [float(c) for c in srgb('#a99c80')]; gr['tip'] = gr['tint']; show = [gr]
     def add(kind, i, x, y, z, sc, yaw, tx=0.0, tz=0.0):
-        src = by[kind][i % len(by[kind])]; o = bpy.data.objects.new('kh', src.data); bpy.context.scene.collection.objects.link(o); o.rotation_euler = (tx, tz, yaw); o.scale = (sc,) * 3; o.location = to_b(np.array([x, y, z])); t = PAL[kind][int(rng.integers(len(PAL[kind])))]; h = rng.uniform(0.85, 1.12); o['tint'] = [float(c * h) for c in srgb(t[0])]; o['tip'] = [float(c) for c in srgb(t[1])]; o['kieu'] = 1.0 if kind == 'brain' else 0.0; show.append(o); return o
+        src = by[kind][i % len(by[kind])]; o = bpy.data.objects.new('copy', src.data); bpy.context.scene.collection.objects.link(o); o.rotation_euler = (tx, tz, yaw); o.scale = (sc,) * 3; o.location = to_b(np.array([x, y, z])); t = PAL[kind][int(rng.integers(len(PAL[kind])))]; h = rng.uniform(0.85, 1.12); o['tint'] = [float(c * h) for c in srgb(t[0])]; o['tip'] = [float(c) for c in srgb(t[1])]; o['pattern'] = 1.0 if kind == 'brain' else 0.0; show.append(o); return o
     if 'rock' in by:
         for i, (x, z, sc) in enumerate([(-1.7, -1.9, 1.05), (-0.45, -2.3, 1.15), (0.9, -2.0, 1.0), (2.2, -2.2, 1.2), (-2.8, -2.6, 1.2), (0.25, -1.1, 0.62), (-1.25, -0.75, 0.55), (1.75, -0.85, 0.6), (3.6, -3.2, 1.3), (-0.6, -3.8, 1.5)]): add('rock', i, x, g(x, z) - 0.10 * sc, z, sc, rng.random() * 6.28)
     bpy.context.view_layer.update(); vs, ps, off = [], [], 0
@@ -1148,8 +1148,8 @@ def collage(obs, path, seed=11, which='lod0'):
                 front = kind in ('star', 'urchin', 'grass', 'clam', 'anemone', 'finger', 'leather', 'cup', 'mushroom', 'xmas'); z = rng.uniform(-1.6, 0.95) if front else rng.uniform(-3.3, 0.25); x = rng.uniform(-1, 1) * (1.15 + 0.60 * (1.25 - z)); q = sc * rng.uniform(0.78, 1.15); hit = bvh.ray_cast(Vector(to_b(np.array([x, 4.0, z]))), Vector((0, 0, -1)))
                 if hit[0] is None or hit[1].z < 0.62 or any((x - a) ** 2 + (z - b) ** 2 < ((r * q + c) * 0.74) ** 2 for a, b, c in put): continue
                 put.append((x, z, r * q)); N = hit[1]; add(kind, i, x, hit[0].z - 0.012, z, q, rng.uniform(-0.6, 0.6) if kind == 'fan' else rng.random() * 6.28, -N.y * 0.0 + rng.normal() * 0.05, rng.normal() * 0.05); break
-    print('rạn:', len(show) - 1, 'cây,', sum(tris(o) for o in show[1:]), 'tam giác')
-    shot(path + '.png', show, [((0.15, 1.05, 2.75), (0.0, 0.42, -0.6))], cols=1, fov=62, fog=0.085, bg='#17669c'); shot(path + '_gan.png', show, [((-1.0, 0.95, 1.55), (-0.7, 0.30, -0.4)), ((1.0, 1.20, 1.45), (0.75, 0.25, -0.4))], size=(1400, 700), cols=2, fov=52, fog=0.085, bg='#17669c')
+    print('reef:', len(show) - 1, 'corals,', sum(tris(o) for o in show[1:]), 'triangles')
+    shot(path + '.png', show, [((0.15, 1.05, 2.75), (0.0, 0.42, -0.6))], cols=1, fov=62, fog=0.085, bg='#17669c'); shot(path + '_near.png', show, [((-1.0, 0.95, 1.55), (-0.7, 0.30, -0.4)), ((1.0, 1.20, 1.45), (0.75, 0.25, -0.4))], size=(1400, 700), cols=2, fov=52, fog=0.085, bg='#17669c')
     for o in show[1:]: bpy.data.objects.remove(o)
     bpy.data.objects.remove(gr)
 
@@ -1159,7 +1159,7 @@ if __name__ == '__main__':
         if k in argv: i = argv.index(k); opt[k] = argv[i + 1]; del argv[i:i + 2]
     exp = '--export' in argv; kinds = [a for a in argv if not a.startswith('--')] or list(TYPES); kinds = list(TYPES) if exp else kinds; reset(); t0 = time.time(); every = []
     for k in kinds: print(k); obs = build(k); every += obs; sheet(k, obs, opt['--sheet']) if '--sheet' in opt else None
-    print('tổng', sum(tris(o) for o in every), 'tam giác,', f'{time.time() - t0:.0f}s')
-    if '--far' in opt: farsheet(every, os.path.join(opt['--far'], 'xa'))
+    print('total', sum(tris(o) for o in every), 'triangles,', f'{time.time() - t0:.0f}s')
+    if '--far' in opt: farsheet(every, os.path.join(opt['--far'], 'far'))
     if '--collage' in opt: collage(every, os.path.join(opt['--collage'], 'collage'))
     if exp: export(opt.get('--out', os.path.join(MODELS, 'corals.glb')), every)

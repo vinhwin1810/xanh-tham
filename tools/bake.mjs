@@ -1,14 +1,14 @@
-// Đúc địa hình từ công thức trong src/terrain.js thành lưới, khối "nhìn thấy trời", và điểm mọc san hô. Chạy: node tools/bake.mjs
+// Bakes the terrain from the formula in src/terrain.js into meshes, a "sees the sky" volume, and the points where coral grows. Run: node tools/bake.mjs
 import { buildTour } from './tour.mjs';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import fs from 'node:fs'; import path from 'node:path'; import { fileURLToPath } from 'node:url'; import os from 'node:os';
 import { sdf, grad, n3, BOX, ss, clamp, zEdge, CAVE, TUBES, channelX, caveDist } from '../src/terrain.js';
-const HERE = fileURLToPath(import.meta.url), OUT = path.join(path.dirname(HERE), '../tho/world');
-const H = 0.5, N = 40, CH = H * N, Q = 1024, VS = 2; // ô 0,5 m; mảnh 20 m; khối 2 m
+const HERE = fileURLToPath(import.meta.url), OUT = path.join(path.dirname(HERE), '../raw/world');
+const H = 0.5, N = 40, CH = H * N, Q = 1024, VS = 2; // cells 0.5 m; pieces 20 m; volume 2 m
 const VD = [0, 1, 2].map((i) => Math.round((BOX.max[i] - BOX.min[i]) / VS) + 1);
 const O = { sand: 0 };
 
-/** Một mảnh lưới. h = cỡ ô, n = số ô theo ba chiều; hole = khung bên trong đã có lưới mịn hơn (dìm mép xuống cho khỏi hở) */
+/** One piece of mesh. h = cell size, n = number of cells in three directions; hole = the inner frame that already has a finer mesh (its edge is sunk so that no gap shows) */
 function chunk(ox, oy, oz, vol, H = 0.5, [NX, NY, NZ] = [N, N, N], hole = null) {
   const hx = NX * H / 2, hy = NY * H / 2, hz = NZ * H / 2, R = Math.hypot(hx, hy, hz); if (Math.abs(sdf(ox + hx, oy + hy, oz + hz)) > R * 1.5 + 5) return null;
   const S = NX + 2, T = NY + 2, D = new Float32Array(S * T * (NZ + 2)), at = (i, j, k) => ((k + 1) * T + (j + 1)) * S + i + 1; let neg = 0, pos = 0;
@@ -37,7 +37,7 @@ function chunk(ox, oy, oz, vol, H = 0.5, [NX, NY, NZ] = [N, N, N], hole = null) 
   const nv = V.length, vb = Buffer.alloc(nv * 16), ib = Buffer.alloc(I.length * 2); const org = [ox - 1, oy - 1, oz - 1];
   V.forEach((v, i) => { const o = i * 16; for (let d = 0; d < 3; d++) { vb.writeUInt16LE(clamp(Math.round((v[d] - org[d]) * Q), 0, 65535), o + d * 2); vb.writeInt8(Math.round(clamp(v[3 + d], -1, 1) * 127), o + 8 + d); vb.writeUInt8(Math.round(clamp(v[6 + d], 0, 1) * 255), o + 12 + d); } });
   I.forEach((v, i) => ib.writeUInt16LE(v, i * 2));
-  // điểm mọc: rải theo diện tích
+  // growing points: scattered by area
   return { org, nv, ni: I.length, vb, ib, far: hole ? 1 : 0, pts: H > 1.5 ? [] : scatterPts(V, I, ox + oy * 3 + oz * 7) };
 }
 function sampleVis(vol, x, y, z) { if (!vol) return 1; const f = [(x - BOX.min[0]) / VS, (y - BOX.min[1]) / VS, (z - BOX.min[2]) / VS].map((v, i) => clamp(v, 0, VD[i] - 1.001)), i = f.map(Math.floor), t = f.map((v, k) => v - i[k]); let s = 0; for (let q = 0; q < 8; q++) { const a = q & 1, b = (q >> 1) & 1, c = q >> 2; s += (a ? t[0] : 1 - t[0]) * (b ? t[1] : 1 - t[1]) * (c ? t[2] : 1 - t[2]) * vol[(((i[2] + c) * VD[1] + i[1] + b) * VD[0] + i[0] + a) * 2]; } return s / 255; }
@@ -57,19 +57,19 @@ if (!isMainThread) {
   const t0 = Date.now(), T = Math.max(2, os.cpus().length - 3); fs.mkdirSync(OUT, { recursive: true });
   const run = (job, items, data, onMsg) => Promise.all(Array.from({ length: T }, (_, i) => new Promise((ok, no) => { const w = new Worker(HERE, { workerData: { job, list: items.filter((_, k) => k % T === i), ...data } }); w.on('message', (m) => (m === 'ok' ? ok() : onMsg(m))); w.on('error', no); })));
   const NV = VD[0] * VD[1] * VD[2], dist = new SharedArrayBuffer(NV * 4), vol = new SharedArrayBuffer(NV * 2), ks = Array.from({ length: VD[2] }, (_, k) => k);
-  await run('dist', ks, { dist }); await run('vis', ks, { dist, vol }); console.log('khối', VD.join('x'), ((Date.now() - t0) / 1000).toFixed(1), 's');
+  await run('dist', ks, { dist }); await run('vis', ks, { dist, vol }); console.log('volume', VD.join('x'), ((Date.now() - t0) / 1000).toFixed(1), 's');
   const list = []; for (let x = BOX.min[0]; x < BOX.max[0]; x += CH) for (let y = -84; y < -1; y += CH) for (let z = BOX.min[2]; z < BOX.max[2]; z += CH) list.push([x, y, z, H, [N, N, N], null]);
-  // vành ngoài: đáy biển chạy tiếp ra xa rồi chìm vào màu nước, không ai thấy mép
+  // the outer ring: the sea floor runs on and sinks into the colour of the water, nobody sees an edge
   const ring = (a, b, h, hole) => { const cut = (p, q) => { const L = [], m = Math.ceil((q - p) / (h * 40)); let at = p; for (let i = 0; i < m; i++) { const n = Math.round((q - at) / h / (m - i)); L.push([at, n]); at += n * h; } return L; }; for (const [x0, x1, z0, z1] of [[a[0], a[1], a[2], b[2]], [a[0], a[1], b[3], a[3]], [a[0], b[0], b[2], b[3]], [b[1], a[1], b[2], b[3]]]) for (const [x, nx] of cut(x0, x1)) for (const [z, nz] of cut(z0, z1)) for (let y = -84; y < -4; y += h * 40) list.push([x, y, z, h, [nx, 40, nz], hole]); };
   const B = [BOX.min[0], BOX.max[0], BOX.min[2], BOX.max[2]], gr = (r, m) => [r[0] - m, r[1] + m, r[2] - m, r[3] + m]; ring(gr(B, 38), gr(B, -2), 1, B); ring(gr(B, 82), gr(B, 34), 2, gr(B, 38));
   const C = []; await run('mesh', list, { vol }, (m) => C.push(m)); C.sort((a, b) => a.org[2] - b.org[2] || a.org[0] - b.org[0] || a.org[1] - b.org[1]);
   let o = 0; const meta = { q: Q, vol: { n: VD, min: BOX.min, s: VS }, chunks: [] }, bufs = [];
   for (const c of C) { const vo = o; bufs.push(Buffer.from(c.vb)); o += c.vb.length; const io = o; bufs.push(Buffer.from(c.ib)); o += c.ib.length; const pad = (4 - (o % 4)) % 4; bufs.push(Buffer.alloc(pad)); o += pad; meta.chunks.push({ o: c.org, nv: c.nv, ni: c.ni, vo, io, ...(c.far ? { far: 1 } : {}) }); }
-  // gầm đá ngoài trời không tối đen: cát và vách đối diện hắt sáng ngược lên. Trong hang thì giữ nguyên
+  // overhangs outside are never pitch black: the sand and the opposite wall bounce light back up. Inside the cave it stays as it is
   { const v = new Uint8Array(vol); for (let k = 0, i = 0; k < VD[2]; k++) for (let j = 0; j < VD[1]; j++) for (let a = 0; a < VD[0]; a++, i += 2) { const f = 80 * ss(0.5, 4.5, caveDist(BOX.min[0] + a * VS, BOX.min[1] + j * VS, BOX.min[2] + k * VS)); if (v[i] < f) v[i] = f; } }
   meta.vol.at = o; bufs.push(Buffer.from(vol)); o += vol.byteLength;
   const js = Buffer.from(JSON.stringify(meta)), p = (4 - ((4 + js.length) % 4)) % 4, head = Buffer.alloc(4); head.writeUInt32LE(js.length + p); fs.writeFileSync(path.join(OUT, 'world.bin'), Buffer.concat([head, js, Buffer.alloc(p, 32), ...bufs]));
-  console.log('lưới', C.length, 'mảnh,', C.reduce((s, c) => s + c.nv, 0), 'đỉnh,', C.reduce((s, c) => s + c.ni / 3, 0), 'tam giác,', (o / 1e6).toFixed(1), 'MB,', ((Date.now() - t0) / 1000).toFixed(1), 's');
+  console.log('mesh:', C.length, 'pieces,', C.reduce((s, c) => s + c.nv, 0), 'vertices,', C.reduce((s, c) => s + c.ni / 3, 0), 'triangles,', (o / 1e6).toFixed(1), 'MB,', ((Date.now() - t0) / 1000).toFixed(1), 's');
   const { scatter } = await import('./scatter.mjs').catch(() => ({})); if (scatter) scatter(C.flatMap((c) => c.pts), path.join(OUT, 'reef.bin'));
 }
-buildTour(); // xong thì chạy: node tools/goi.mjs
+buildTour(); // when it is done, run: node tools/pack.mjs

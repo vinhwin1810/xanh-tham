@@ -39,6 +39,7 @@ html,body{margin:0;height:100%;background:var(--deep);overflow:hidden;color:var(
 .pick button{background:none;border:0;border-radius:7px;padding:8px 14px;font-size:15px;font-weight:500;text-shadow:none;transition:background .2s,color .2s}
 .pick button:hover{background:rgba(238,248,246,.12)}
 #ui .pick button.on{background:var(--foam);color:var(--ink)}
+.lang{position:absolute;right:24px;top:24px}
 .tabs{display:flex;flex-wrap:wrap;gap:4px 22px;margin:28px 0 0}
 .tabs button{background:none;border:0;border-bottom:2px solid transparent;padding:4px 0 6px;font-size:16px;font-weight:500;opacity:.78;transition:opacity .2s,border-color .2s}
 .tabs button:hover{opacity:1}
@@ -84,7 +85,9 @@ html,body{margin:0;height:100%;background:var(--deep);overflow:hidden;color:var(
 .flash{position:fixed;inset:0;background:#fff;opacity:0;pointer-events:none;z-index:2}
 @media (pointer:coarse){.touch.play{display:flex}.shot{right:auto;left:20px}.hint{left:18px;transform:none;bottom:26px;max-width:calc(100vw - 140px);text-align:left}.how{min-height:0}}
 @media (pointer:coarse),(max-width:760px){.tools .wide{display:none}.tools .slim{display:block}}
-@media (max-width:760px){.panel::before{background:linear-gradient(0deg,rgba(2,30,48,.8) 0%,rgba(2,30,48,.56) 50%,rgba(2,30,48,0) 88%)}.depth{left:20px;top:18px}.depth b{font-size:34px}.depth span{font-size:15px;margin-top:5px}.tools{right:14px;top:16px;gap:5px}.tools button{padding:9px 12px;font-size:14px}.panel p{font-size:17px;margin-bottom:18px}.opts{margin-top:16px;gap:8px}.pick button{padding:9px 12px;font-size:14px}.tabs{gap:4px 16px;margin-top:20px}.tabs button{font-size:15px}.keys{font-size:14px;gap:6px 12px}.grid{grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:14px 12px}.card p{font-size:14px}}
+@media (max-width:760px){.panel::before{background:linear-gradient(0deg,rgba(2,30,48,.8) 0%,rgba(2,30,48,.56) 50%,rgba(2,30,48,0) 88%)}.depth{left:20px;top:18px}.depth b{font-size:34px}.depth span{font-size:15px;margin-top:5px}.tools{right:14px;top:16px;gap:5px}.lang{right:14px;top:16px}.tools button{padding:9px 12px;font-size:14px}.panel p{font-size:17px;margin-bottom:18px}.opts{margin-top:16px;gap:8px}.pick button{padding:9px 12px;font-size:14px}.tabs{gap:4px 16px;margin-top:20px}.tabs button{font-size:15px}.keys{font-size:14px;gap:6px 12px}.grid{grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:14px 12px}.card p{font-size:14px}}
 @media (max-height:640px){.tabs{margin-top:16px}.how{margin-top:10px;min-height:0;gap:6px 32px}.keys{gap:4px 12px;font-size:14px}.opts{margin-top:12px}.panel p{margin-bottom:14px}}
 @media (max-height:520px){.panel{bottom:16px;max-width:92vw}.panel h1{font-size:46px;margin-bottom:4px}.panel p{font-size:15px;margin-bottom:10px;max-width:none}.go{padding:10px 24px;font-size:17px!important}.pick button{padding:6px 11px;font-size:13.5px}.tabs{margin-top:10px}.keys{font-size:13px}.touch{flex-direction:row;bottom:18px}.found{bottom:9%}.depth{top:14px}.depth b{font-size:32px}}
 @media (prefers-reduced-motion:reduce){.aim::before{animation:none}.found,.shot{transition:opacity .3s}}
+@media (pointer:coarse) and (orientation:portrait){.found{top:17%;bottom:auto}}
+@media (pointer:coarse) and (max-height:520px){.found{left:calc(50% - 125px);width:min(calc(100vw - 290px),560px)}}

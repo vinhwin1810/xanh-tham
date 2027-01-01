@@ -1,9 +1,9 @@
-// Giờ trong ngày. u chạy vòng: 0 trưa, 1 hoàng hôn, 2 đêm trăng, 3 lại là trưa. Mọi màu nắng, màu nước, màu trời nằm ở bảng này.
+// Time of day. u runs in a circle: 0 noon, 1 sunset, 2 moonlit night, 3 noon again. Every colour of sun, water and sky is in this table.
 import * as THREE from 'three';
 import { U } from './water.js';
 import { AZ } from './terrain.js';
-/* u: mốc | se, me: góc cao mặt trời, mặt trăng | sun amb wat fwd: nắng, ánh tản, màu nước ở DƯỚI | air up lo sh hz: nắng, ánh trời, bóng, độ mù ở TRÊN
-   sk: trời do nắng, do trăng, tán xạ nhiều lần | ca cb cm: màu mây bắt nắng cao, nắng thấp, ánh tản | ga gb zn art: quầng hoàng hôn | base: nền trời đêm | disc r: đĩa mặt trời | moon | star | exp: mắt */
+/* u: position | se, me: height of the sun and the moon | sun amb wat fwd: sunlight, ambient light, water colour BELOW | air up lo sh hz: sunlight, skylight, shade, haze ABOVE
+   sk: sky lit by the sun, by the moon, by multiple scattering | ca cb cm: cloud colour under high sun, low sun, ambient light | ga gb zn art: sunset glow | base: night sky background | disc r: the sun's disc | moon | star | exp: the eye */
 const D = [
   { u: 0, se: 41, me: -14, sun: [8.4, 7.3, 5.8], amb: [1.12, 1.12, 1.12], wat: [1, 1, 1], fwd: 1, air: [7.6, 6.9, 5.7], up: [1.05, 1.55, 2.4], lo: [0.62, 0.9, 1.0], sh: 1, hz: 5600, sk: [1, 0, 0.55], ca: [5.4, 5.0, 4.25], cb: [0, 0, 0], cm: [0.42, 0.56, 0.8], ga: [1.2, 1, 0.8], gb: [0.6, 0.7, 0.9], zn: [0.15, 0.3, 0.6], art: 0, base: [0, 0, 0], disc: [6, 5.6, 4.9], r: 0.0088, moon: [0, 0, 0], star: 0, night: 0, exp: 1, sea: [0.012, 0.07, 0.11] },
   { u: 0.6, se: 15, me: -14, sun: [6.0, 4.4, 2.7], amb: [0.9, 0.82, 0.8], wat: [0.86, 0.8, 0.82], fwd: 1, air: [6.4, 4.5, 2.6], up: [0.8, 0.95, 1.35], lo: [0.66, 0.62, 0.55], sh: 0.7, hz: 4200, sk: [1, 0, 0.55], ca: [1.6, 1.25, 0.85], cb: [3.4, 2.5, 1.45], cm: [0.4, 0.42, 0.52], ga: [1.6, 0.95, 0.42], gb: [0.62, 0.5, 0.5], zn: [0.16, 0.27, 0.5], art: 0.3, base: [0, 0, 0], disc: [5.6, 4, 2.2], r: 0.0105, moon: [0, 0, 0], star: 0, night: 0, exp: 1.03, sea: [0.02, 0.06, 0.085] },
@@ -23,9 +23,9 @@ export function makeDay(sky, surf) {
     const moonUp = c.me > c.se; dir(c.se, s.uSun.value); dir(c.me, s.uMoon.value, 0.16); surf.dome.uMoonD.value.copy(s.uMoon.value); v('uSunAir', c.air); if (moonUp) { U.uSunS.value.copy(s.uMoon.value); surf.dome.uSunC.value.set(0, 0, 0); } else { U.uSunS.value.copy(s.uSun.value); surf.dome.uSunC.value.set(...c.disc); }
     surf.dome.uMoonC.value.set(...c.moon); surf.dome.uStar.value = c.star; surf.dome.uSunR.value = c.r; s.uK.value.set(...c.sk); s.uA.value.set(...c.ca); s.uB.value.set(...c.cb); s.uM.value.set(...c.cm); s.uBase.value.set(...c.base); s.uGlowA.value.set(...c.ga); s.uGlowB.value.set(...c.gb); s.uZen.value.set(...c.zn); s.uArt.value = c.art; s.uSea.value.set(...c.sea); };
   return Object.assign(T, { set(u) { T.u = T.goal = u; set(u); sky.bake(); T.busy = false; }, go(u) { T.goal = u; T.busy = true; },
-    /** 0 trưa, 1 hoàng hôn, 2 đêm: mốc kế tiếp, luôn đi tới */
+    /** 0 noon, 1 sunset, 2 night: the next stop, always moving forward */
     next() { T.go(Math.floor(T.goal + 0.5) + 1); return ((Math.round(T.goal) % 3) + 3) % 3; }, get now() { return ((Math.round(T.goal) % 3) + 3) % 3; },
     step(dt, near) { if (T.busy) { const d = T.goal - T.u, v = Math.min(0.17, 0.02 + d * 0.55); T.u += Math.min(d, v * dt); set(T.u); sky.bake(); if (T.goal - T.u < 1e-4) { T.u = T.goal %= 3; T.busy = false; set(T.u); } } else if (near) sky.flow(dt);
-      // thỉnh thoảng một vệt sao băng
+      // a shooting star now and then
       const M = surf.dome; if (cur.star > 0.5) { T.metT -= dt; if (T.metT < 0) { T.metT = 11 + Math.random() * 22; T.met = 1; const a = Math.atan2(AZ[1], AZ[0]) + (Math.random() - 0.5) * 2.2, e = 0.45 + Math.random() * 0.45, b = a + (Math.random() < 0.5 ? -1 : 1) * (0.25 + Math.random() * 0.3), f = e - 0.12 - Math.random() * 0.2, P = (x, y) => V.set(Math.cos(x) * Math.cos(y), Math.sin(y), Math.sin(x) * Math.cos(y)); M.uMetA.value.set(...P(a, e).toArray(), 0); M.uMetB.value.set(...P(b, f).toArray(), 0); } } if (T.met > 0) { T.met = Math.max(0, T.met - dt / 0.85); M.uMetB.value.w = 1 - T.met; M.uMetA.value.w = Math.sin(Math.min(1, T.met) * Math.PI); } else M.uMetA.value.w = 0; } });
 }

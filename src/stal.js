@@ -1,4 +1,4 @@
-// Thạch nhũ: khối côn có rãnh nước chảy, nặn bằng công thức. Gốc ở y = 0, mũi ở y = 1.
+// Stalactites: cones with grooves where the water runs, shaped by formula. The base is at y = 0, the tip at y = 1.
 import * as THREE from 'three';
 import { rng } from './noise.js';
 function cone(v, seg, rows) {

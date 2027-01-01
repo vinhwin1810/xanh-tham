@@ -1,4 +1,4 @@
-// Trời: mây khối nướng MỘT lần, tách riêng phần nắng cao, nắng thấp và ánh trời, nên đổi giờ (trưa, hoàng hôn, trăng) chỉ là pha lại màu
+// The sky: volumetric clouds are baked ONCE, with the high sun, low sun and skylight kept apart, so changing the time (noon, sunset, moon) only mixes the colours again
 import * as THREE from 'three';
 import { pass, draw, rt } from './gpu.js';
 import { cloudVolume } from './noise.js';
@@ -13,7 +13,7 @@ const ATMO = /* glsl */ `
 const float Re = 6360e3, Ra = 6425e3; const vec3 bR = vec3(5.8e-6, 13.5e-6, 33.1e-6), bO = vec3(.65e-6, 1.88e-6, .085e-6); const float bM = 5.0e-6;
 vec2 sph(vec3 o, vec3 d, float r){ float b = dot(o, d), c = dot(o, o) - r * r, h = b * b - c; if (h < 0.) return vec2(1e9, -1e9); h = sqrt(h); return vec2(-b - h, -b + h); }
 float ozone(float h){ return max(0., 1. - abs(h - 25000.) / 15000.); }
-vec3 sunT(vec3 p, vec3 s){ // nắng còn lại sau khi xuyên khí quyển tới điểm p; mặt đất che thì tắt dần
+vec3 sunT(vec3 p, vec3 s){ // sunlight left after crossing the atmosphere to the point p; it fades out where the ground blocks it
   float e = sph(p, s, Ra).y, r = 0., m = 0., z = 0., t0 = 0.; for (int j = 0; j < 10; j++) { float t1 = e * pow(float(j + 1) / 10., 1.6), ds = t1 - t0, h = max(length(p + s * (t0 + ds * .5)) - Re, 0.); t0 = t1; r += exp(-h / 8000.) * ds; m += exp(-h / 1200.) * ds; z += ozone(h) * ds; }
   float R = length(p), mu = dot(p, s) / R, hz = -sqrt(max(0., 1. - Re * Re / (R * R))); return exp(-(bR * r + bM * 1.1 * m + bO * z)) * smoothstep(hz - .012, hz + .006, mu); }
 vec3 atmo(vec3 d, vec3 s, float ms){
@@ -22,10 +22,10 @@ vec3 atmo(vec3 d, vec3 s, float ms){
   float pr = 0.0597 * (1. + mu * mu), g = .76, pm = 0.1194 * (1. - g * g) * (1. + mu * mu) / ((2. + g * g) * pow(1. + g * g - 2. * g * mu, 1.5)), t0 = 0.;
   for (int i = 0; i < 30; i++) { float t1 = e * pow(float(i + 1) / 30., 2.2), ds = t1 - t0; vec3 p = o + d * (t0 + ds * .5); t0 = t1; float h = length(p) - Re, hr = exp(-h / 8000.) * ds, hm = exp(-h / 1200.) * ds;
     r += hr; m += hm; z += ozone(h) * ds; vec3 T = exp(-(bR * r + bM * 1.1 * m + bO * z)), S = T * sunT(p, s); R += S * hr; M += S * hm;
-    Q += T * (hr + hm * .35) * sunT(p + normalize(p) * 9000., s); } // tán xạ nhiều lần: nắng còn chiếu ở lớp khí cao hắt xuống
+    Q += T * (hr + hm * .35) * sunT(p + normalize(p) * 9000., s); } // multiple scattering: sunlight still shining on the high air comes down
   return 22. * (R * bR * pr + M * bM * pm) + ms * Q * bR; }`;
 
-/** big: khổ lớn cho máy tính. */
+/** big: the large size, for computers. */
 export async function makeSky(renderer, progress, big = true) {
   const W = big ? 4096 : 2048, H = W / 4, vol = cloudVolume(), clouds = rt(W, H, { wrapS: THREE.RepeatWrapping, anisotropy: 4 });
   const low = (e) => { const r = (e * Math.PI) / 180; return new THREE.Vector3(AZ[0] * Math.cos(r), Math.sin(r), AZ[1] * Math.cos(r)); }, SA = new THREE.Vector3(...SUN_AIR), SB = low(5);
@@ -34,29 +34,29 @@ export async function makeSky(renderer, progress, big = true) {
     ${SKYMAP}
     float up(vec3 o, vec3 d, float r){ float b = dot(o, d), c = dot(o, o) - r * r; return -b + sqrt(max(b * b - c, 0.)); }
     const float B0 = 700., B1 = 2500.; const vec2 AZM = vec2(${AZ[0].toFixed(3)}, ${AZ[1].toFixed(3)});
-    float cov(vec2 p){ // nơi có mây: cụm lớn, trong cụm là từng búi; chừa một khoảng trống về phía mặt trời lặn
+    float cov(vec2 p){ // where the clouds are: large groups, with separate puffs inside; a gap is left towards the setting sun
       float a = texture(tVol, vec3(p / 26000. + .31, .13)).r, b = texture(tVol, vec3(p / 9000. + .07, .61)).r, c = texture(tVol, vec3(p / 4700., .37)).r; float r = length(p), al = dot(p, AZM), pe = abs(p.x * AZM.y - p.y * AZM.x), gap = 1. - .97 * exp(-pow(pe / (max(al, 1.) * .22 + 400.), 4.)) * smoothstep(0., 3000., al);
       float t = (a - .5) * .9 + (b - .5) * 1.05 + (c - .5) * .62; return smoothstep(-.03, .40, t) * smoothstep(2200., 7500., r) * gap; }
     float dens(vec3 p, float h, bool fine){
       float c = cov(p.xz); if (c <= .02) return 0.;
       float H = mix(.16, 1., c * (.45 + .55 * c)), hh = h / H; if (hh > 1.3) return 0.;
-      float E = min(c, .62) * 1.30 - .20 - .62 * pow(hh, 2.4); // vòm: đáy phẳng, càng lên càng thu lại
+      float E = min(c, .62) * 1.30 - .20 - .62 * pow(hh, 2.4); // domes: flat at the bottom, narrowing upwards
       vec4 n = texture(tVol, p / 2300. + .1); float bil = n.g * .60 + n.b * .28 + n.a * .12; float d = E + (bil - .56) * 1.35; if (d <= -.24) return 0.;
       if (fine) { vec4 e = texture(tVol, p / 640. + n.r * .10), f = texture(tVol, p / 170.); float m = e.g * .55 + e.b * .30 + e.a * .15, k = f.g * .6 + f.b * .4; d += (m - .54) * .52 + (mix(1. - k, k, smoothstep(.02, .20, h)) - .52) * .17; }
       return clamp(d * 3.4, 0., 1.) * smoothstep(0., .035, h + (n.r - .5) * .05); }
     float hg(float c, float g){ return .0796 * (1. - g * g) / pow(1. + g * g - 2. * g * c, 1.5); }
     vec2 lit(vec3 q, vec3 s){ float od = 0., ls = 60., lt = 0.; for (int j = 0; j < 7; j++) { lt += ls; vec3 lp = q + s * lt; float lh = (lp.y - B0) / (B1 - B0); if (lh > 1. || lh < 0.) break; od += dens(lp, lh, j < 3) * ls; ls *= 1.6; } return vec2(exp(-od * .011) * .75 + exp(-od * .0022) * .25, od); }
-    float alto(vec2 p){ // vảy cá: từng búi nhỏ xếp thành luống, chỉ gợn bên trong màn mây tơ nên không bao giờ vụn ra thành đốm
+    float alto(vec2 p){ // fish-scale clouds: small puffs in rows that only ripple inside the veil of cirrus, so they never break up into specks
       vec4 a = texture(tVol, vec3(p / vec2(9000., 7600.), .4)), b = texture(tVol, vec3(p / vec2(2700., 2300.) + (a.r - .5) * .5, .9)); float k = b.g * .52 + b.b * .26 + (.5 + .5 * sin(p.y / 300. + a.r * 10. + b.r * 2.)) * .22; return smoothstep(.36, .78, k); }
     void main(){
       vec3 d = skyDir(vUv), L = vec3(0.); float T = 1., ma = dot(d, uA), mb = dot(d, uB);
-      // mây khối thấp
+      // low volumetric clouds
       if (d.y > .003) {
         vec3 ro = vec3(0., Re + 5., 0.); float t0 = up(ro, d, Re + B0), t1 = min(up(ro, d, Re + B1), t0 + 15000.);
         if (t0 < 62000.) { const int N = ${big ? 460 : 260}; float ds = (t1 - t0) / float(N), pa = mix(hg(ma, .75), hg(ma, -.15), .55) * 6., pb = mix(hg(mb, .72), hg(mb, -.12), .5) * 6., jit = fract(52.9829 * fract(dot(gl_FragCoord.xy, vec2(.06711, .00584))));
           for (int i = 0; i < N; i++) { float t = t0 + ds * (float(i) + jit); vec3 p = ro + d * t; float y = length(p) - Re, h = (y - B0) / (B1 - B0); vec3 q = vec3(p.x, y, p.z); float a = dens(q, h, true);
             if (a > .003) { float pw = 1. - exp(-a * 5.) * .55, st = exp(-a * .035 * ds); vec3 S = vec3(lit(q, uA).x * pa * pw, lit(q, uB).x * pb * pw, mix(.45, 1.1, clamp(h * 1.6, 0., 1.))); L += T * (1. - st) * S; T *= st; if (T < .01) break; } } } }
-      // mây cao mỏng: vệt tơ và từng luống mây vảy cá, bắt nắng từ dưới lên lúc hoàng hôn
+      // high thin clouds: wisps and rows of fish-scale cloud that catch the sun from below at sunset
       if (d.y > .015) {
         vec2 q = d.xz * (6500. / (d.y + .035)); vec3 w = vec3(q / 21000., .3); vec2 wa = vec2(texture(tVol, w).r, texture(tVol, w + .37).r) - .5; vec2 q1 = mat2(.83, .56, -.56, .83) * q + wa * 3600.;
         float reg = texture(tVol, vec3(q / 46000. + .2, .77)).r, cir = texture(tVol, vec3(q1 / vec2(42000., 9500.), .7)).r * .55 + texture(tVol, vec3(q1 / vec2(15000., 3000.), .2)).r * .3 + texture(tVol, vec3(q1 / vec2(5200., 1300.), .5)).r * .15;
@@ -65,8 +65,8 @@ export async function makeSky(renderer, progress, big = true) {
         ci *= mix(1., .50 + 1.02 * ac, gate * .85); float body = ac * gate;
         float a = min(ci, .72) * smoothstep(.015, .2, d.y); float fa = .34 + .9 * hg(ma, .6) * 2.2, fb = .30 + .9 * hg(mb, .55) * 2.4; vec3 S = vec3(fa * (1. - .12 * body) * clamp(1. + ra * .45, .75, 1.15), fb * mix(.9, .98, body) * clamp(1. + rb * .6, .62, 1.3), .8); L += T * a * S; T *= 1. - a; }
       o = vec4(min(L, vec3(30.)), T); }`, { tVol: { value: vol }, uA: { value: SA }, uB: { value: SB } });
-  // chia ô nhỏ để GPU không bị khựng lâu
-  const tiles = big ? 32 : 16; /* phải chia chẵn W, lẻ là hở cột đen trên trời */ clouds.scissorTest = true;
+  // split into small tiles so that the GPU never stalls for long
+  const tiles = big ? 32 : 16; /* must divide W evenly, otherwise a black column opens in the sky */ clouds.scissorTest = true;
   for (let i = 0; i < tiles; i++) { clouds.scissor.set((W / tiles) * i, 0, W / tiles, H); draw(renderer, bake, clouds); progress?.((i + 1) / tiles); await new Promise((r) => setTimeout(r, 0)); }
   clouds.scissorTest = false;
 
@@ -75,22 +75,22 @@ export async function makeSky(renderer, progress, big = true) {
   const aim = pass(`precision highp float; in vec2 vUv; out vec4 o; uniform vec3 uSun, uMoon, uK; ${ATMO} void main(){ float e = 1.5708 * vUv.y * vUv.y, a = (vUv.x - .5) * 6.2831853; vec3 d = vec3(cos(a) * cos(e), sin(e), sin(a) * cos(e)); vec3 c = uK.x > .001 ? atmo(d, uSun, uK.z) * uK.x : vec3(0.); if (uK.y > .001) c += atmo(d, uMoon, .4) * uK.y * vec3(.62, .82, 1.15); o = vec4(c, 1.); }`, u);
   const mix = pass(`precision highp float; in vec2 vUv; out vec4 o; uniform sampler2D tC, tA; uniform vec3 uSun, uA, uB, uM, uBase, uGlowA, uGlowB, uZen; uniform float uDrift, uArt; ${SKYMAP}
     void main(){ vec3 d = skyDir(vUv); float el = max(d.y, 0.); vec3 s = texture(tA, vec2(vUv.x, sqrt(max(asin(clamp(el, 0., 1.)), .002) / 1.5708))).rgb * mix(vec3(1.), vec3(.88, .96, 1.07), exp(-el * 7.)) + uBase * (.45 + .55 * exp(-el * 3.));
-      if (uArt > .001) { // hoàng hôn: quầng cam sát mặt trời, hồng tím ở chân trời đối diện, xanh sẫm trên đỉnh
+      if (uArt > .001) { // sunset: an orange glow around the sun, pink and violet on the opposite horizon, dark blue overhead
         float az = dot(normalize(d.xz + 1e-5), normalize(uSun.xz)) * .5 + .5, w = pow(az, 2.6); vec3 hz = mix(uGlowB, uGlowA, w); vec3 g = mix(hz, mix(uGlowB * vec3(.62, .72, 1.05), uGlowA * vec3(.80, .74, .86), w), smoothstep(.0, .22, el)); g = mix(g, uZen, smoothstep(.10, .72, el)); s = mix(s, g, uArt); }
       vec4 c = texture(tC, vec2(vUv.x + uDrift, vUv.y)); float td = min(1500. / (el + .016), 60000.), f = exp(-td / 42000.), hi = smoothstep(.02, .5, el);
       vec3 cl = uA * c.r + mix(uB, uB * vec3(1.05, 1.18, 1.35), hi) * c.g + uM * c.b; o = vec4(min(s * c.a + cl * f + s * (1. - c.a) * (1. - f), vec3(40.)), c.a); }`, { ...u, tC: { value: clouds.texture }, tA: { value: air.texture }, uDrift: { value: 0 } });
   const envMat = pass(`precision highp float; in vec2 vUv; out vec4 o; uniform sampler2D tSky; uniform vec3 uSea; ${SKYMAP}
     void main(){ float a = (vUv.x - .5) * 6.2831853, e = (vUv.y - .5) * 3.14159265; vec3 d = vec3(cos(a) * cos(e), sin(e), sin(a) * cos(e)), c = textureLod(tSky, skyUv(vec3(d.x, max(d.y, .002), d.z)), 0.).rgb; if (d.y < 0.) c = mix(c * .55, uSea, smoothstep(0., -.12, d.y)); o = vec4(min(c, vec3(9.)), 1.); }`, { tSky: { value: sky.texture }, uSea: u.uSea });
   const S = { sky: sky.texture, env: env.texture, vol, u, drift: 0, stripes: 0,
-    /** Pha lại cả bầu trời (khi giờ đổi). */
+    /** Mixes the whole sky again (when the time changes). */
     bake() { const t = renderer.getRenderTarget(); draw(renderer, aim, air); draw(renderer, mix, sky); draw(renderer, envMat, env); renderer.setRenderTarget(t); },
-    /** Mây trôi: mỗi khung chỉ pha lại một dải hẹp nên gần như không tốn. */
+    /** Drifting clouds: each frame mixes only one narrow strip, so it costs next to nothing. */
     flow(dt) { S.drift += dt; const n = 16; if (S.stripes === 0) mix.uniforms.uDrift.value = Math.sin(S.drift * 0.004) * 0.018; const t = renderer.getRenderTarget(); sky.scissorTest = true; sky.scissor.set((W / n) * S.stripes, 0, W / n, H); draw(renderer, mix, sky); sky.scissorTest = false; renderer.setRenderTarget(t); S.stripes = (S.stripes + 1) % n; },
   };
   return S;
 }
 
-/** Trời nhìn trực tiếp: mặt trời, mặt trăng, sao, dải Ngân Hà, sao băng. Ghép vào shader nền. */
+/** The sky seen directly: sun, moon, stars, the Milky Way, shooting stars. Added to the background shader. */
 export const DOME = /* glsl */ `
 uniform sampler2D tSky; uniform highp sampler3D tCl; uniform vec3 uSunD, uMoonD, uSunC, uMoonC; uniform vec4 uMetA, uMetB; uniform float uStar, uSunR, uPix;
 ${SKYMAP}

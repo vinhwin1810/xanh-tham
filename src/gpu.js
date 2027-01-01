@@ -1,4 +1,4 @@
-// Vẽ một tam giác phủ kín màn hình vào render target: dùng cho mọi bước tính trên GPU
+// Draws one triangle that covers the whole screen into a render target: used for every compute step on the GPU
 import * as THREE from 'three';
 const geo = new THREE.BufferGeometry();
 geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3));

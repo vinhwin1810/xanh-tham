@@ -7,8 +7,9 @@
     "dev": "vite --port 5210 --strictPort",
     "build": "vite build",
     "preview": "vite preview --port 5210",
-    "goi": "node tools/goi.mjs",
-    "dung-lai": "node tools/bake.mjs && node tools/scatter.mjs && node tools/goi.mjs"
+    "test": "node tools/text.test.mjs",
+    "pack": "node tools/pack.mjs",
+    "rebuild": "node tools/bake.mjs && node tools/scatter.mjs && node tools/pack.mjs"
   },
   "dependencies": {
     "three": "0.187.0"

@@ -1,9 +1,9 @@
-// Mặt biển, một tấm lưới tròn đi theo máy quay. Nhìn từ dưới: ô cửa sổ Snell thấy trời, ngoài ô là gương phản chiếu lòng biển.
-// Nhìn từ trên: phản chiếu trời, đảo, thuyền; nhìn xuyên xuống rạn; vệt nắng vệt trăng lấp lánh.
+// The sea surface, one round mesh that follows the camera. From below: Snell's window shows the sky, and outside it is a mirror of the sea floor.
+// From above: it reflects the sky, the islands and the boat, shows the reef through the water, and glitters under the sun and the moon.
 import * as THREE from 'three';
 import { U, WATER, SEA } from './water.js';
 import { DOME, SKYMAP } from './sky.js';
-export const NW = 10; // số gợn nước người và thuyền để lại
+export const NW = 10; // how many ripples the diver and the boat can leave
 export function makeSurface(sky, light = false) {
   const NS = light ? 128 : 192, NR = light ? 160 : 224, B = light ? 0.0553 : 0.0395, P = new Float32Array((NS + 1) * (NR + 1) * 3), I = new Uint32Array(NS * NR * 6); let o = 0;
   for (let j = 0; j <= NR; j++) for (let i = 0; i <= NS; i++) { const a = (i / NS) * 2 * Math.PI; P[o++] = Math.cos(a); P[o++] = Math.sin(a); P[o++] = j === 0 ? 0 : Math.exp(B * j) - 1; }
@@ -18,40 +18,40 @@ export function makeSurface(sky, light = false) {
     fragmentShader: `${WATER} ${DOME} in vec3 vP; out vec4 o; uniform sampler2D tCol, tDep; uniform vec2 uRes; uniform mat4 uVP, uInvP; uniform vec3 uFwdV; uniform float uAmp, uWakeK, uBio, uGlit; uniform vec4 uWake[${NW}]; uniform vec4 uDry;
       float vn2(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); float a = fract(sin(dot(i, vec2(127.1, 311.7))) * 43758.5), b = fract(sin(dot(i + vec2(1., 0.), vec2(127.1, 311.7))) * 43758.5), c = fract(sin(dot(i + vec2(0., 1.), vec2(127.1, 311.7))) * 43758.5), d = fract(sin(dot(i + 1., vec2(127.1, 311.7))) * 43758.5); return mix(mix(a, b, f.x), mix(c, d, f.x), f.y); }
       float lz(vec2 u){ float z = textureLod(tDep, u, 0.).r; return .12 * 6000. / (6000. - z * (6000. - .12)); }
-      float T0(vec3 d){ return pow(textureLod(tSky, skyUv(vec3(d.x, max(d.y, .01), d.z)), 0.).a, 2.); } // mây che nắng tới đâu
-      // ---- nhìn từ dưới lên
+      float T0(vec3 d){ return pow(textureLod(tSky, skyUv(vec3(d.x, max(d.y, .01), d.z)), 0.).a, 2.); } // how far the clouds cover the sun
+      // ---- seen from below
       vec3 below(vec3 V, float s){ vec2 q = vP.xz; float fa = smoothstep(12., 70., s);
         vec2 a = texture(tWave, M1 * q / (TILE * 1.9)).yz, b = texture(tWave, M2 * q / (TILE * .7) + uTime * .004).yz, c = texture(tWave, M3 * q / (TILE * 6.1)).yz, sl = a * 1.05 + b * .38 * (1. - fa) + c * .95;
         vec3 n = normalize(vec3(-sl.x, 1., -sl.y)); float ci = max(dot(V, n), 1e-3); vec3 R = refract(V, -n, 1.333), M = reflect(V, -n); if (M.y > -.02) M.y = -.02 - M.y * .3; M = normalize(M); float F = 1.;
         if (dot(R, R) > .1) { float ct = max(dot(R, n), 0.), rs = (1.333 * ci - ct) / (1.333 * ci + ct), rp = (ci - 1.333 * ct) / (ci + 1.333 * ct); F = clamp(.5 * (rs * rs + rp * rp), 0., 1.); }
         if (dot(R, R) < .1) R = vec3(0., 1., 0.); float su = dot(R, uSunS), mo = dot(R, uMoonD); vec3 sky = min(envAt(normalize(vec3(R.x, max(R.y, .02), R.z)), 1.5), vec3(9.)) * 1.08 + uSunC * T0(R) * (smoothstep(.9965, .9992, su) * 20. + pow(sat(su), 220.) * 1.5 + pow(sat(su), 26.) * .11) + uMoonC * (smoothstep(.9955, .999, mo) * 5. + pow(sat(mo), 160.) * .7);
         vec3 deepc = W0 * uWat * KC / (KC - KD * M.y * .93) * 1.05, bed = vec3(.30, .52, .46) * uAmb * .9 * exp(-KC * 7.) * (.6 + .5 * causAt(texture(tCaus, (q + M.xz * 7.) / TILE).rgb, 7.)); return mix(sky, deepc + bed * vis(vec3(q.x, -7., q.y)), F); }
-      // ---- nhìn từ trên xuống
+      // ---- seen from above
       vec3 above(vec3 V, float s){ vec2 q = vP.xz, uv = gl_FragCoord.xy / uRes; float gust = .62 + .76 * smoothstep(.25, .8, vn2(q / 74. + uTime * .012) * .6 + vn2(q / 23. - uTime * .02) * .4);
         vec4 a = texture(tWave, M1 * q / (TILE * 1.9), -.9), b = texture(tWave, M2 * q / (TILE * .7), -.7), c = texture(tWave, M3 * q / (TILE * 5.3), -.5); float ka = .66, kb = .52 * gust, kc = .40;
-        vec4 d4 = texture(tWave, M3 * q / (TILE * .19) - uTime * vec2(.021, .013), -.6); float kd = .30 * gust * (1. - smoothstep(9., 30., s)); // gợn li ti sát máy quay, để vệt nắng vỡ thành từng đốm
-        vec2 sl = (a.yz * M1) * ka + (b.yz * M2) * kb + (c.yz * M3) * kc + (d4.yz * M3) * kd; float va = max(a.w - dot(a.yz, a.yz), 0.) * ka * ka + max(b.w - dot(b.yz, b.yz), 0.) * kb * kb + max(c.w - dot(c.yz, c.yz), 0.) * kc * kc + max(d4.w - dot(d4.yz, d4.yz), 0.) * kd * kd + .0005 + .0045 * gust * smoothstep(3., 32., s); // phần gồ ghề nhỏ hơn một điểm ảnh
-        vec4 d5 = texture(tWave, M1 * q / (TILE * .047) + uTime * vec2(.09, -.07), -.3), d6 = texture(tWave, M2 * q / (TILE * .017) - uTime * vec2(.16, .11), -.2); float kg = (.62 + .3 * gust) * (1. - smoothstep(7., 26., s)), kh = .55 * (1. - smoothstep(2.5, 9., s)); vec2 slg = (d5.yz * M1) * kg + (d6.yz * M2) * kh; float vg = max(d5.w - dot(d5.yz, d5.yz), 0.) * kg * kg + max(d6.w - dot(d6.yz, d6.yz), 0.) * kh * kh; // sóng li ti cỡ đốt ngón tay, chỉ dùng cho đốm nắng
+        vec4 d4 = texture(tWave, M3 * q / (TILE * .19) - uTime * vec2(.021, .013), -.6); float kd = .30 * gust * (1. - smoothstep(9., 30., s)); // fine ripples right by the camera, so that the sun's path breaks into separate glints
+        vec2 sl = (a.yz * M1) * ka + (b.yz * M2) * kb + (c.yz * M3) * kc + (d4.yz * M3) * kd; float va = max(a.w - dot(a.yz, a.yz), 0.) * ka * ka + max(b.w - dot(b.yz, b.yz), 0.) * kb * kb + max(c.w - dot(c.yz, c.yz), 0.) * kc * kc + max(d4.w - dot(d4.yz, d4.yz), 0.) * kd * kd + .0005 + .0045 * gust * smoothstep(3., 32., s); // the roughness that is smaller than a pixel
+        vec4 d5 = texture(tWave, M1 * q / (TILE * .047) + uTime * vec2(.09, -.07), -.3), d6 = texture(tWave, M2 * q / (TILE * .017) - uTime * vec2(.16, .11), -.2); float kg = (.62 + .3 * gust) * (1. - smoothstep(7., 26., s)), kh = .55 * (1. - smoothstep(2.5, 9., s)); vec2 slg = (d5.yz * M1) * kg + (d6.yz * M2) * kh; float vg = max(d5.w - dot(d5.yz, d5.yz), 0.) * kg * kg + max(d6.w - dot(d6.yz, d6.yz), 0.) * kh * kh; // tiny waves the size of a fingertip, used only for the glints
         float fp = s * uPix / max(-V.y, .03); for (int i = 0; i < 4; i++) sl += SWK[i].xy * SWA[i] * cos(dot(SWK[i].xy, q) - SWK[i].z * uTime + SWK[i].w) * exp(-pow(length(SWK[i].xy) * fp * .35, 2.));
         float foam = 0., bio = 0.; if (uWakeK > .001 && s < 46.) for (int i = 0; i < ${NW}; i++) { vec4 w = uWake[i]; if (w.z < .004) continue; vec2 e = q - w.xy; float r = length(e), R = .22 + w.w * 1.15, k = w.z * exp(-w.w * .62); if (r > R + 1.6) continue; float ph = (r - R) * 6.2 / (.55 + .16 * w.w); sl += e / max(r, .05) * sin(ph) * exp(-ph * ph * .055) * k * .26 / (1. + w.w * .5); float br = vn2(q * 7. + w.xy * 3.) * .6 + vn2(q * 19. - uTime * .2) * .4; foam += smoothstep(.42, .86, br + k * .5 - .42 * smoothstep(0., .7 + w.w * .22, r)) * k * exp(-w.w * .5) * smoothstep((.9 + w.w * .35) * max(1., w.z * 1.3), .1, r); bio += k * exp(-pow(r - R * .7, 2.) * 1.4) * (.25 + 1.5 * smoothstep(.55, .9, br)); }
-        vec3 n = normalize(vec3(-sl.x, 1., -sl.y)); float cv = max(-dot(V, n), .012), sg = sqrt(va); float F = .02 + .98 * pow(1. - min(cv, 1.), 5. * exp(-2.69 * sg)) / (1. + 22.7 * pow(sg, 1.5)); F *= mix(.42, 1., smoothstep(.40, .07, cv)); // như đeo kính râm phân cực: nhìn chếch xuống thì bớt bóng trời, thấy rõ rạn bên dưới
-        // trời phản chiếu: trải theo độ gồ ghề, càng xa càng bị kéo dọc
+        vec3 n = normalize(vec3(-sl.x, 1., -sl.y)); float cv = max(-dot(V, n), .012), sg = sqrt(va); float F = .02 + .98 * pow(1. - min(cv, 1.), 5. * exp(-2.69 * sg)) / (1. + 22.7 * pow(sg, 1.5)); F *= mix(.42, 1., smoothstep(.40, .07, cv)); // like polarised sunglasses: looking down at an angle weakens the reflected sky and shows the reef below
+        // the reflected sky: spread by roughness, and stretched lengthwise with distance
         vec3 R = reflect(V, n); R.y = abs(R.y) + sg * 1.7 * (1. - cv) + .004; R = normalize(R); vec3 rf = vec3(0.); float wsum = 0.; vec4 h0 = uVP * vec4(R, 0.);
         for (int i = 0; i < 5; i++) { float k = (float(i) - 2.) * .5; vec3 r = normalize(vec3(R.x, max(R.y + k * sg * 1.1, .004), R.z)); vec3 sk = envAt(r, clamp(log2(sg * 34. + .6), 0., 4.)); vec4 h = uVP * vec4(r, 0.); if (h.w > 0.) { vec2 t = h.xy / h.w * .5 + .5; vec2 g2 = min(t, 1. - t); float in1 = smoothstep(0., .06, min(g2.x, g2.y)); if (in1 > 0.) { float z = textureLod(tDep, t, 0.).r; if (z < 1. && lz(t) > 60.) sk = mix(sk, textureLod(tCol, t, 0.).rgb, in1); } } float w = 1. - abs(k) * .45; rf += min(sk, vec3(9.)) * w; wsum += w; } rf /= wsum;
-        // thuyền và đầu người ở gần: dò tia ngay trên khung hình
+        // the boat and the diver's head are close: trace the ray across the picture itself
         if (s < 40. && uAmp > .5) { float st = .16 + s * .012, t = st; for (int i = 0; i < 15; i++) { vec3 p = vP + R * t; vec4 h = uVP * vec4(p - cameraPosition, 0.); h = uVP * vec4(p, 1.); if (h.w <= 0.) break; vec2 u2 = h.xy / h.w * .5 + .5; if (min(min(u2.x, u2.y), min(1. - u2.x, 1. - u2.y)) < .005) break; float z = lz(u2); if (z < h.w && z > h.w - .55 - t * .22 && z < 60.) { vec4 tc = textureLod(tCol, u2, 0.); rf = mix(rf, tc.rgb, .92 * smoothstep(0., .04, min(min(u2.x, u2.y), min(1. - u2.x, 1. - u2.y)))); break; } t += st; st *= 1.24; } }
-        // nhìn xuyên xuống nước, hình bên dưới rung theo sóng
+        // looking through into the water, the picture below wobbles with the waves
         float z0 = dot(vP - cameraPosition, uFwdV), th = max(lz(uv) - z0, 0.); vec2 off = sl * vec2(uRes.y / uRes.x, 1.) * min(th * .35, 1.) * .16 / (1. + s * .16); vec2 e2 = min(uv, 1. - uv); off *= smoothstep(vec2(-.004), vec2(.10), e2); vec2 u1 = clamp(uv + off, .002, .998); if (lz(u1) < z0) u1 = uv; vec3 body = textureLod(tCol, u1, 0.).rgb;
-        float cr = sat((vP.y + .10) * 2.2); body += W0 * uWat * vec3(.25, .85, .55) * cr * .22 * pow(sat(dot(V, vec3(uSunS.x, 0., uSunS.z))), 2.) * uFwd; // đỉnh sóng ngược nắng thì trong xanh lên
+        float cr = sat((vP.y + .10) * 2.2); body += W0 * uWat * vec3(.25, .85, .55) * cr * .22 * pow(sat(dot(V, vec3(uSunS.x, 0., uSunS.z))), 2.) * uFwd; // wave crests against the sun turn a clear green
         vec3 col = mix(body * (1. - .02), rf, F);
-        // vệt nắng, vệt trăng: đếm số mặt sóng nhỏ đang nghiêng đúng góc
+        // the path of the sun and the moon: count the small wave faces tilted at just the right angle
         for (int i = 0; i < 2; i++) { vec3 L = i == 0 ? uSunS : uMoonD, C = i == 0 ? uSunC : uMoonC; if (C.r + C.b < .002 || L.y < -.02) continue; vec3 h = normalize(L - V); vec2 z = -h.xz / h.y - sl - slg; float v2 = max(va + vg - .00042 * (1. - smoothstep(3., 14., s)), .0001) + (i == 0 ? .00009 : .0004), pd = exp(-dot(z, z) / v2) / (3.1416 * v2), fr = .02 + .98 * pow(1. - sat(dot(h, L)), 5.); col += C * T0(L) * min(pd * fr / (4. * pow(h.y, 4.) * max(cv, .06)), 60.) * (i == 0 ? uGlit : 1.) * .055 * smoothstep(-.02, .03, L.y); }
         foam += smoothstep(.10, .015, th) * smoothstep(.0, .012, th) * .35 * step(s, 60.); col = mix(col, (uSunAir * .22 * sat(uSunS.y + .15) + mix(uSkyLo, uSkyUp, .7) * .30), sat(foam) * .75); col += vec3(.03, .42, .62) * bio * uBio;
         return haze(col, V, s); }
       void main(){ vec2 dq = vP.xz - uDry.xy; if (dot(dq, dq) < uDry.z) discard; vec3 V = vP - cameraPosition; float s = length(V); V /= s; float air = airLens(V); if (uMode > -.5 && uMode < .5 && s < uLens) discard;
         o = vec4(air > .5 ? above(V, s) : water(below(V, s), vP - vec3(0., .02, 0.)), 1.); }` });
   const mesh = new THREE.Mesh(g, m); mesh.frustumCulled = false; mesh.renderOrder = 5;
-  // nền: nước xanh vô tận khi nhìn qua phần chìm; trời và biển xa khi nhìn qua phần nổi
+  // background: endless blue water through the submerged part, sky and distant sea through the part above
   const bg = new THREE.Mesh(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3)), new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, depthWrite: false, depthFunc: THREE.LessEqualDepth, uniforms: { ...U, ...dome, uInv: { value: new THREE.Matrix4() } },
     vertexShader: `uniform mat4 uInv; out vec3 vD; void main(){ vec4 p = uInv * vec4(position.xy, 1., 1.); vD = p.xyz / p.w; gl_Position = vec4(position.xy, 1., 1.); }`,
     fragmentShader: `${WATER} ${DOME} in vec3 vD; out vec4 o; void main(){ vec3 d = normalize(vD); if (airLens(d) > .5) { if (d.y > -.0004) { o = vec4(min(domeCol(d), vec3(60.)), 1.); return; }

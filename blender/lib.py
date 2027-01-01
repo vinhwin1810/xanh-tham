@@ -1,5 +1,5 @@
-"""Bộ đồ nghề nặn mẫu cho game Xanh Thẳm. Chạy: Blender --background --factory-startup --python blender/<file>.py
-Mọi toạ độ viết theo HỆ CỦA GAME: +X phải... (mét), +Y lên, +Z phía trước (mũi con vật). lib tự đổi sang hệ Blender và ngược lại khi xuất GLB.
+"""The sculpting toolkit of the game. Run: Blender --background --factory-startup --python blender/<file>.py
+All coordinates are written in THE GAME'S SYSTEM: +X to the side (metres), +Y up, +Z forward (the animal's nose). lib converts to Blender's system by itself, and back when it exports a GLB.
 """
 import bpy, bmesh, math, os, sys
 import numpy as np
@@ -7,7 +7,7 @@ from mathutils import Vector, Matrix, Quaternion, noise as mnoise
 from mathutils.bvhtree import BVHTree
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-MODELS = os.path.join(ROOT, 'tho', 'models')  # bản thô; xuất xong chạy: node tools/goi.mjs
+MODELS, DRAFT = os.path.join(ROOT, 'raw', 'models'), os.path.join(ROOT, 'draft'); os.makedirs(DRAFT, exist_ok=True)  # raw version; after exporting run: node tools/pack.mjs
 
 def reset():
     bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -18,7 +18,7 @@ def to_g(v):  # Blender -> game
     v = np.asarray(v, float); return np.stack([v[..., 0], v[..., 2], -v[..., 1]], -1)
 
 def mesh_obj(name, verts, faces, col=None, mat=None, smooth=True, coll=None):
-    """verts: (N,3) hệ game; faces: list tuple; col: (N,3) màu tuyến tính 0..1; mat: (N,4) = _MAT."""
+    """verts: (N,3) in the game's system; faces: list of tuples; col: (N,3) linear colours 0..1; mat: (N,4) = _MAT."""
     me = bpy.data.meshes.new(name); me.from_pydata([tuple(p) for p in to_b(verts)], [], [tuple(int(i) for i in f) for f in faces]); me.validate(clean_customdata=False); me.update()
     ob = bpy.data.objects.new(name, me); (coll or bpy.context.scene.collection).objects.link(ob)
     set_attrs(ob, col, mat)
@@ -65,7 +65,7 @@ def lod(ob, name, target_tris):
     o.data.shade_smooth(); return o
 
 def bake_ao(ob, dist=0.5, samples=40, ground=None, power=1.0, others=(), seed=3):
-    """Tính độ khuất (AO) từng đỉnh bằng bắn tia, ghi vào kênh alpha của Col. ground: cao độ mặt đất (hệ game) hoặc None."""
+    """Computes the occlusion (AO) of every vertex by shooting rays and writes it into the alpha channel of Col. ground: height of the ground (game's system) or None."""
     vs, ps, off = [], [], 0
     for o in (ob, *others):
         o.data.calc_loop_triangles(); vs += [v.co.copy() for v in o.data.vertices]; ps += [tuple(i + off for i in t.vertices) for t in o.data.loop_triangles]; off += len(o.data.vertices)
@@ -89,16 +89,16 @@ def bake_ao(ob, dist=0.5, samples=40, ground=None, power=1.0, others=(), seed=3)
 def fbm(p, freq=1.0, oct=4, seed=0.0):
     p = np.asarray(p, float); out = np.empty(len(p))
     for i, q in enumerate(p): out[i] = mnoise.fractal(Vector((q[0] * freq + seed * 17.1, q[1] * freq + seed * 3.7, q[2] * freq - seed * 9.3)), 1.0, 2.0, oct)
-    return out  # khoảng -1..1
+    return out  # about -1..1
 
 def srgb(h):
-    """'#rrggbb' -> màu tuyến tính"""
+    """'#rrggbb' -> linear colour"""
     h = h.lstrip('#'); c = np.array([int(h[i:i + 2], 16) / 255 for i in (0, 2, 4)]); return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
 def smooth(a, b, x): t = np.clip((np.asarray(x, float) - a) / (b - a), 0, 1); return t * t * (3 - 2 * t)
 def mix(a, b, t): return np.asarray(a) * (1 - t) + np.asarray(b) * t
 
 def loft(rings, close_start=True, close_end=True):
-    """rings: list các vòng (cùng số điểm M, hệ game). Trả về (verts, faces), mặt quay ra ngoài khi vòng đi NGƯỢC chiều kim đồng hồ nhìn từ +Z và các vòng xếp theo z TĂNG dần."""
+    """rings: a list of loops (all with M points, game's system). Returns (verts, faces); faces point outwards when the loops run COUNTERCLOCKWISE seen from +Z and are ordered by INCREASING z."""
     M = len(rings[0]); V = np.concatenate(rings, 0); F = []
     for i in range(len(rings) - 1):
         for j in range(M): a, b = i * M + j, i * M + (j + 1) % M; F.append((a, b, b + M, a + M))
@@ -108,7 +108,7 @@ def loft(rings, close_start=True, close_end=True):
     return np.array(V), F
 
 def tube(path, radii, seg=8, cap=True, up=(0.13, 1, 0.21)):
-    """Ống theo đường cong: path (K,3), radii (K,) -> (verts, faces). Dùng cho nhánh san hô, dây thở, xúc tu."""
+    """A tube along a curve: path (K,3), radii (K,) -> (verts, faces). For coral branches, hoses and tentacles."""
     P = np.asarray(path, float); K = len(P); T = np.gradient(P, axis=0); T /= np.linalg.norm(T, axis=1, keepdims=True) + 1e-9
     n = np.cross(T[0], up); n /= np.linalg.norm(n) + 1e-9; rings = []; a = np.arange(seg) / seg * 2 * np.pi
     for i in range(K):
@@ -116,7 +116,7 @@ def tube(path, radii, seg=8, cap=True, up=(0.13, 1, 0.21)):
     return loft(rings, cap, cap)
 
 def merge(parts):
-    """[(verts, faces, col, mat), ...] -> gộp thành một"""
+    """[(verts, faces, col, mat), ...] -> merged into one"""
     V, F, C, M, o = [], [], [], [], 0
     for v, f, c, m in parts:
         n = len(v); V.append(np.asarray(v, float)); F += [tuple(i + o for i in q) for q in f]
@@ -128,10 +128,10 @@ def export(path, obs=None, skins=False):
     for o in (obs or [o for o in bpy.context.scene.objects if o.type == 'MESH']): o.hide_set(False); o.select_set(True)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     bpy.ops.export_scene.gltf(filepath=path, export_format='GLB', use_selection=True, export_yup=True, export_apply=not skins, export_attributes=True, export_vertex_color='ACTIVE', export_all_vertex_colors=False, export_active_vertex_color_when_no_material=True, export_normals=True, export_tangents=False, export_texcoords=False, export_materials='NONE', export_animations=False, export_skins=skins, export_morph=False, export_extras=True)
-    print('XUAT', path, os.path.getsize(path) // 1024, 'KB')
+    print('EXPORTED', path, os.path.getsize(path) // 1024, 'KB')
 
 def preview(path, obs=None, views=(('3q', 35, 15), ('side', 90, 0), ('top', 0, 85), ('front', 0, 5)), size=(1400, 900), bg='#1b5f8c', dist=None, target=None, cols=2, fov=28):
-    """Chụp nhiều góc rồi ghép thành MỘT ảnh. Mỗi góc: (tên, góc quanh trục đứng tính từ +Z (0 = nhìn thẳng vào mũi, 90 = nhìn từ +X), góc cao)."""
+    """Photographs several angles and joins them into ONE picture. Each angle: (name, angle around the vertical axis from +Z (0 = looking straight at the nose, 90 = from +X), elevation)."""
     sc = bpy.context.scene; mat = bpy.data.materials.new('pv'); mat.use_nodes = True; nt = mat.node_tree; bs = nt.nodes['Principled BSDF']
     at = nt.nodes.new('ShaderNodeAttribute'); at.attribute_name = 'Col'; mt = nt.nodes.new('ShaderNodeAttribute'); mt.attribute_name = '_MAT'; mx = nt.nodes.new('ShaderNodeMix'); mx.data_type = 'RGBA'; mx.blend_type = 'MULTIPLY'; mx.inputs['Factor'].default_value = 1
     nt.links.new(at.outputs['Color'], mx.inputs[6]); nt.links.new(at.outputs['Alpha'], mx.inputs[7]); nt.links.new(mx.outputs[2], bs.inputs['Base Color']); sp = nt.nodes.new('ShaderNodeSeparateColor'); nt.links.new(mt.outputs['Color'], sp.inputs['Color']); nt.links.new(sp.outputs[0], bs.inputs['Roughness'])
@@ -148,6 +148,6 @@ def preview(path, obs=None, views=(('3q', 35, 15), ('side', 90, 0), ('top', 0, 8
     for i, (nm, az, el) in enumerate(views):
         a, e = math.radians(az), math.radians(el); d = np.array([math.sin(a) * math.cos(e), math.sin(e), math.cos(a) * math.cos(e)]); p = Vector(to_b(c + d * D)); co.location = p; co.rotation_mode = 'QUATERNION'; co.rotation_quaternion = (Vector(to_b(c)) - p).to_track_quat('-Z', 'Y')
         tmp = path + f'.{i}.png'; sc.render.filepath = tmp; bpy.ops.render.render(write_still=True); im = bpy.data.images.load(tmp); a_ = np.zeros(W * H * 4, np.float32); im.pixels.foreach_get(a_); r, cc = i // cols, i % cols; y0 = (rows - 1 - r) * H; sheet[y0:y0 + H, cc * W:(cc + 1) * W] = a_.reshape(H, W, 4); bpy.data.images.remove(im); os.remove(tmp)
-    im = bpy.data.images.new('sheet', cols * W, rows * H); im.pixels.foreach_set(sheet.ravel()); im.filepath_raw = path; im.file_format = 'PNG'; im.save(); print('ANH', path)
+    im = bpy.data.images.new('sheet', cols * W, rows * H); im.pixels.foreach_set(sheet.ravel()); im.filepath_raw = path; im.file_format = 'PNG'; im.save(); print('PICTURE', path)
     for o in [o for o in sc.objects if o.name.startswith('pv')]: bpy.data.objects.remove(o)
     for o in show: o.data.materials.clear()

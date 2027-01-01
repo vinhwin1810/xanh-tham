@@ -1,4 +1,4 @@
-// Texture nhiễu dùng chung: khối 3D cho mây, tấm 2D lặp được cho bọt
+// Shared noise textures: a 3D block for the clouds, a tiling 2D sheet for the foam
 import * as THREE from 'three';
 import { pass, draw, rt } from './gpu.js';
 
@@ -44,7 +44,7 @@ export function foamTexture(renderer, size = 1024) {
     float vn(vec2 p, float f){ p *= f; vec2 i = floor(p), t = fract(p); t = t*t*t*(t*(t*6.-15.)+10.);
       return mix(mix(h1(mod(i,f)+f), h1(mod(i+vec2(1,0),f)+f), t.x), mix(h1(mod(i+vec2(0,1),f)+f), h1(mod(i+1.,f)+f), t.x), t.y); }
     float fbm(vec2 p, float f){ float a=.5,s=0.; for(int i=0;i<6;i++){ s+=a*vn(p,f); f*=2.; a*=.5; } return s/.984; }
-    // khoảng cách tới cạnh ô Voronoi: tạo lưới bọt
+    // distance to the edge of a Voronoi cell: makes the net of foam
     vec2 vor(vec2 p, float f){ p *= f; vec2 i=floor(p), t=fract(p), mr; float md=8.;
       for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){ vec2 g=vec2(x,y), r=g+h2(mod(i+g,f)+f*3.)-t; float d=dot(r,r); if(d<md){md=d;mr=r;} }
       float me=8.; for(int y=-2;y<=2;y++)for(int x=-2;x<=2;x++){ vec2 g=vec2(x,y), r=g+h2(mod(i+g,f)+f*3.)-t; vec2 d=r-mr; if(dot(d,d)>1e-5) me=min(me,dot(.5*(mr+r),normalize(d))); }
