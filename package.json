@@ -1,0 +1,19 @@
+{
+  "name": "xanh-tham",
+  "private": true,
+  "version": "2.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port 5210 --strictPort",
+    "build": "vite build",
+    "preview": "vite preview --port 5210",
+    "goi": "node tools/goi.mjs",
+    "dung-lai": "node tools/bake.mjs && node tools/scatter.mjs && node tools/goi.mjs"
+  },
+  "dependencies": {
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "vite": "8.4.4"
+  }
+}
